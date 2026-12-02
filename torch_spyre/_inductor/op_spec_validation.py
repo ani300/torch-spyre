@@ -767,7 +767,7 @@ def _check_stick_norm(op_spec: OpSpec, stage: str) -> None:
         )
 
 
-def _check_stick_scan(op_spec: OpSpec, stage: str) -> None:
+def _check_stick_topk(op_spec: OpSpec, stage: str) -> None:
     """topkvalue/topkindex (and count_non_zero_*): reduction dim and k dim not in stick.
 
     For count_non_zero_* the kept size-1 output dim plays the role of k.
