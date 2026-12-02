@@ -27,7 +27,8 @@ import torch
 import torch._inductor.ir as ir
 import torch._inductor.lowering as lowering
 from torch._inductor.ir import Pointwise, Reduction, StorageBox
-from torch._inductor.virtualized import V
+from torch._inductor.codegen.common import BackendFeature
+from torch._inductor.virtualized import V, ops
 from torch.utils._ordered_set import OrderedSet
 
 import torch_spyre._inductor.customops  # noqa: F401
@@ -49,6 +50,7 @@ from .constants import (
     FP16_COUNT_NON_ZERO_MAX_REDUCED,
     FP16_MIN,
     MAXPOOL2D_OP,
+    NON_ZERO_POS_TO_IDX_MAX_LEN,
     DEVICE_NAME,
     DLFLOAT16_MAX,
     FP8_E4M3FN_MAX,
@@ -899,6 +901,78 @@ def _topk_reduction_kwargs(x, k, dim):
         ranges=ranges,
         reduction_ranges=reduction_ranges,
     )
+
+
+@contextmanager
+def _scan_feature_enabled():
+    """Let ``ir.Scan.create`` run for this lowering only.
+
+    ``Scan.create`` returns ``None`` unless the backend advertises
+    ``BackendFeature.SCAN``. Advertising it for the whole graph would let stock
+    lowerings such as ``cumprod`` and ``logcumsumexp`` build scans that Spyre
+    cannot emit. Today they fall back to aten, so the feature is switched on
+    only while this op's scan is built.
+    """
+    graph = V.graph
+    original = graph.has_feature
+    had_override = "has_feature" in vars(graph)
+
+    def has_feature(device, feature):
+        return feature == BackendFeature.SCAN or original(device, feature)
+
+    graph.has_feature = has_feature  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        # Put back the earlier instance override, or drop ours so the class
+        # method shows through again.
+        if had_override:
+            graph.has_feature = original  # type: ignore[method-assign]
+        else:
+            del graph.has_feature
+
+
+@register_spyre_lowering(torch.ops.spyre.non_zero_pos_to_idx)
+def lower_non_zero_pos_to_idx(x, dim, padval):
+    """Lower to a plain ``ir.Scan`` along ``dim``; the output keeps x's shape.
+
+    The scan axis is carried by the scan symbol in the load/store index; see
+    ``pass_utils.scan_axis`` / ``find_scan_var`` for how the passes recover it.
+    """
+
+    def combine_fn(a_tuple, b_tuple):
+        (a,) = a_tuple
+        (b,) = b_tuple
+        return (ops.non_zero_pos_to_idx(a, b, padval),)
+
+    axis = lowering._validate_dim(x, dim)
+    scan_len = x.get_size()[axis]
+    # The counter is an fp16 integer, exact only up to 2048.
+    if not isinstance(scan_len, (int, sympy.Integer)):
+        raise Unsupported(f"non_zero_pos_to_idx: dynamic scan dim size {scan_len}")
+    if scan_len > NON_ZERO_POS_TO_IDX_MAX_LEN:
+        raise Unsupported(
+            f"non_zero_pos_to_idx: scan dim of size {scan_len} exceeds "
+            f"{NON_ZERO_POS_TO_IDX_MAX_LEN}, the largest exact fp16 counter"
+        )
+    kwargs = lowering._make_scan_inner(x, axis=axis, dtype=None)
+    with _scan_feature_enabled():
+        (result,) = ir.Scan.create(
+            **kwargs, combine_fn=combine_fn, can_fallback_to_aten=False
+        )
+    # ``Scan.create`` realizes a scan into a ComputedBuffer holding the ``Scan``.
+    # Two other results are rejected. For a length-1 scan dim it returns a
+    # ``Pointwise`` that copies the input, which is the wrong answer here (a
+    # non-zero element must become 0 and a zero one ``padval``), and it is not
+    # lowered as ``where(x != 0, 0, padval)`` yet. A ``SplitScan`` is not a
+    # single scan.
+    scan = getattr(getattr(getattr(result, "data", None), "data", None), "data", None)
+    if type(scan) is not ir.Scan:
+        raise Unsupported(
+            f"non_zero_pos_to_idx: dim {dim} of size {x.get_size()} did not lower "
+            f"to a single scan"
+        )
+    return result
 
 
 @register_spyre_lowering(torch.ops.spyre.topkvalue)

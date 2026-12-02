@@ -180,6 +180,7 @@ SPYRE_FP32_OPS = [
     "rsqrt",
     "topkvalue",
     "topkindex",
+    "non_zero_pos_to_idx",
     "floor",
     "to_dtype",
     "maximum",
@@ -263,6 +264,10 @@ COUNT_NON_ZERO_OPS = frozenset({COUNT_NON_ZERO_ROUND_UP_OP, COUNT_NON_ZERO_DIV_C
 # and `roundup` / `divisor` can be at most FP16_COUNT_NON_ZERO_MAX_CONSTANT.
 FP16_COUNT_NON_ZERO_MAX_REDUCED = 1023
 FP16_COUNT_NON_ZERO_MAX_CONSTANT = 1024
+NON_ZERO_POS_TO_IDX_OP = "non_zero_pos_to_idx"
+SCAN_OPS = frozenset({NON_ZERO_POS_TO_IDX_OP})
+# Integer counters are exact in fp16 only up to 2048.
+NON_ZERO_POS_TO_IDX_MAX_LEN = 2048
 
 LAYOUT_LABELS = ["OUTPUT", "KERNEL", "INPUT", "KERNEL_IDX"]
 MATMUL_LAYOUT_LABELS = ["INPUT", "KERNEL", "OUTPUT", "KERNEL_IDX"]

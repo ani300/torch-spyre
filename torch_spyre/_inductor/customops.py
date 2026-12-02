@@ -252,6 +252,52 @@ def count_non_zero_div_ceil_cpu(
     return torch.clamp((count + divisor - 1) // divisor, min=1).to(x.dtype)
 
 
+@torch.library.custom_op(
+    "spyre::non_zero_pos_to_idx", mutates_args=(), device_types="spyre"
+)
+def non_zero_pos_to_idx(
+    x: torch.Tensor, dim: int, padval: torch.types.Number
+) -> torch.Tensor:
+    """Number the non-zero elements of ``x`` along ``dim``.
+
+    A counter starts at 0 along ``dim``. Each non-zero element gets the counter
+    value and advances it; each zero element gets ``padval``. The output has the
+    shape and dtype of ``x``: ``[0, 5, 0, 3]`` along dim 0 with ``padval=-1``
+    gives ``[-1, 0, -1, 1]``.
+
+    Compiled (``torch.compile``) only, run as a scan on Spyre. Needs at least 2
+    dims, a static ``dim`` extent of 2 to 2048 (the largest integer counter exact
+    in fp16; a length-1 ``dim`` is rejected for now), and ``dim`` off the stick
+    (the compiler moves it). Inputs are
+    compared as fp16 on the device, so a value that rounds to zero when
+    downcast (for example an fp32 ``1e-8``) counts as zero there but not in the
+    CPU reference.
+    """
+    pass
+
+
+@non_zero_pos_to_idx.register_fake
+def _(x: torch.Tensor, dim: int, padval: torch.types.Number) -> torch.Tensor:
+    # A scan keeps the shape of its input along every dim, including ``dim``.
+    return x.new_empty(x.size())
+
+
+@torch.library.register_kernel("spyre::non_zero_pos_to_idx", ["cpu"])
+def non_zero_pos_to_idx_cpu(
+    x: torch.Tensor, dim: int, padval: torch.types.Number
+) -> torch.Tensor:
+    # Along ``dim`` a counter starts at 0: each non-zero input gets the counter
+    # value and the counter increments; each zero input gets ``padval``.
+    # Integer counters are exact in fp16 only up to 2048, so tests keep the
+    # scan dim within that.
+    if x.ndim == 0:
+        raise ValueError("non_zero_pos_to_idx: input must have at least 1 dim")
+    dim = dim % x.ndim
+    nz = x != 0
+    counter = torch.cumsum(nz.to(torch.int64), dim=dim) - 1
+    return torch.where(nz, counter.to(x.dtype), torch.full_like(x, padval))
+
+
 @torch.library.custom_op("spyre::keep_by_index", mutates_args=(), device_types="spyre")
 def keep_by_index(
     values: torch.Tensor,
