@@ -2113,3 +2113,21 @@ def carried_routed_expert_sum_fn(
             body, (values, route), dims=(0, 0), tile_size=1, init=init
         )
     return final
+
+
+def cast_to_int32_tiled_fn(x, *, tile_size):
+    """A plain cast to ``int32`` on each tile.
+
+    The device has no truncation op, so a float -> int cast routes through
+    ``lower_trunc``, synthesized as ``floor(|x|) * clip(x, -1, 1)``. A
+    ``float16``/``bfloat16`` source additionally round-trips through
+    ``float32`` first (``to_dtype``'s ``float16_format`` branch), fusing a
+    second conversion around the same ``lower_trunc`` body.
+    """
+    from torch_spyre._inductor.wsr import for_each_tile
+
+    def body(_carry, tiles):
+        return None, tiles[0].to(torch.int32)
+
+    _, out = for_each_tile(body, (x,), dims=(0,), tile_size=tile_size, out_dim=0)
+    return out
