@@ -113,6 +113,82 @@ class TestActiveCountOnDevice(unittest.TestCase):
             with self.subTest(count=count):
                 self._check(_flat, [count], trips=16)
 
+    def test_upcast_origin_reads_changing_counts(self):
+        """A contiguous clone does not have to normalize the upcast arrangement."""
+        host_values = torch.tensor([1, 2, 4, 8], dtype=torch.float16)
+        host_values = host_values[:, None, None].expand(4, 32, 32).contiguous()
+        values = host_values.reshape(128, 32).to(DEVICE_NAME)
+        for clone in (False, True):
+            with self.subTest(clone=clone):
+
+                def fn(x, seed):
+                    count = seed.float()
+                    if clone:
+                        count = count.clone(memory_format=torch.contiguous_format)
+
+                    def body(carry, tiles):
+                        return carry + tiles[0], None
+
+                    return for_each_tile(
+                        body,
+                        (x,),
+                        dims=(0,),
+                        tile_size=32,
+                        init=torch.zeros_like(x[:32]),
+                        active_count=count.abs(),
+                    )[0]
+
+                compiled = torch.compile(fn, fullgraph=True, dynamic=False)
+                graphs = None
+                for trips in (3, 1, 4):
+                    seed = torch.full((1, 32), trips, dtype=torch.float16)
+                    out = compiled(values, seed.to(DEVICE_NAME)).cpu()
+                    expected = host_values[:trips].sum(0)
+                    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+                    current = counters["stats"]["unique_graphs"]
+                    if graphs is not None:
+                        self.assertEqual(current, graphs)
+                    graphs = current
+
+    def test_decode_count_producer_drives_the_loop(self):
+        """Count the batch's expert union, including the op's empty-count minimum."""
+
+        def fn(x, score):
+            selected = score.abs().unsqueeze(-1).expand(-1, -1, 32).contiguous()
+            selected = selected.amax(0).float()
+            count = torch.ops.spyre.count_non_zero_div_ceil(selected, divisor=1, dim=0)
+
+            def body(carry, tiles):
+                return carry + tiles[0], None
+
+            return for_each_tile(
+                body,
+                (x,),
+                dims=(0,),
+                tile_size=1,
+                init=torch.zeros_like(x[:1]),
+                active_count=count.abs(),
+            )[0]
+
+        values = torch.ones(128, 32, dtype=torch.float16).to(DEVICE_NAME)
+        compiled = torch.compile(fn, fullgraph=True, dynamic=False)
+        for batch, empty in ((1, False), (8, False), (32, False), (1, True)):
+            with self.subTest(batch=batch, empty=empty):
+                ids = (
+                    torch.arange(batch)[:, None] * 3 + torch.arange(8)[None, :]
+                ) % 128
+                score = torch.zeros(batch, 128, dtype=torch.float16)
+                if not empty:
+                    score.scatter_(1, ids, 1)
+                expected = max(1, int((score != 0).any(0).sum()))
+                out = compiled(values, score.to(DEVICE_NAME)).cpu()
+                torch.testing.assert_close(
+                    out,
+                    torch.full((1, 32), expected, dtype=torch.float16),
+                    rtol=0,
+                    atol=0,
+                )
+
     def test_nested_loop_reads_one_count_per_outer_trip(self):
         self._check(_nested(32), [1, 4, 32], trips=32)
 
