@@ -35,7 +35,6 @@ from .pass_utils import (
     invalidate_op_read_writes,
     patch_env,
     place_copy_in_consumer_loops,
-
     set_inner_fn,
 )
 from torch._inductor.dependencies import MemoryDep, index_vars_squeeze

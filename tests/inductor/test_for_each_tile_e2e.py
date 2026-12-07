@@ -462,7 +462,6 @@ class TestForEachTileE2E(_DynamoResetTestCase):
                 )
                 torch.testing.assert_close(inputs[2].cpu(), initial, atol=0, rtol=0)
 
-
     def test_kv_cache_write_tiled_matches_eager_index_copy(self):
         """Regression test for issue #6483.
 
@@ -624,7 +623,6 @@ class TestForEachTileE2E(_DynamoResetTestCase):
                     actual = compiled(x.to(DEVICE_NAME), tile_size=tile_size)
 
                 torch.testing.assert_close(actual.cpu(), expected, atol=0, rtol=0)
-
 
     def test_computed_where_condition_in_broadcast_tile(self):
         from torch_spyre.ops.fallbacks import FallbackWarning
