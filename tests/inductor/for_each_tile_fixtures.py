@@ -1732,6 +1732,7 @@ def kv_cache_write_tiled_fn(
     )
     return result_key, result_value
 
+
 def index_copy_into_cloned_tile_fn(cache, value, slot, *, tile_size):
     """``blk = tile.clone(); blk.index_copy_(...); return blk`` under
     ``out_dim`` map-mode stacking -- issue #6412.
@@ -1781,23 +1782,6 @@ def index_copy_into_cloned_tile_fn(cache, value, slot, *, tile_size):
         out_dim=0,
     )
     return result
-
-def cast_to_int32_tiled_fn(x, *, tile_size):
-    """A plain cast to ``int32`` on each tile.
-
-    The device has no truncation op, so a float -> int cast routes through
-    ``lower_trunc``, synthesized as ``floor(|x|) * clip(x, -1, 1)``. A
-    ``float16``/``bfloat16`` source additionally round-trips through
-    ``float32`` first (``to_dtype``'s ``float16_format`` branch), fusing a
-    second conversion around the same ``lower_trunc`` body.
-    """
-    from torch_spyre._inductor.wsr import for_each_tile
-
-    def body(_carry, tiles):
-        return None, tiles[0].to(torch.int32)
-
-    _, out = for_each_tile(body, (x,), dims=(0,), tile_size=tile_size, out_dim=0)
-    return out
 
 
 # ---------------------------------------------------------------------------
