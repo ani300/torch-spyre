@@ -421,7 +421,7 @@ auto get_device_stride_infos(
     int64_t device_offset, SpyreTensorLayout stl, bool host2device,
     std::vector<perdim_element_arrangement>& dimwise_ea,
     EaPairBoundary& ea_boundary) -> std::vector<DataConversionStrideInfo> {
-  const std::vector<std::vector<int>> tile_map =
+  std::vector<std::vector<int>> tile_map =
       get_tile_map(sizes, strides, stl.device_size, stl.stride_map);
 
   const int host_rank = strides.size();
@@ -458,6 +458,29 @@ auto get_device_stride_infos(
     }
   }
 
+  // The compiler can keep a padded second FP32 stick on a leading gap axis
+  // instead of the ordinary stick-count axis. Its zero stride_map means it
+  // carries no additional live host values, but it is part of the physical
+  // pair consumed by the EA shuffle. Bind only the documented single-pair
+  // padding geometry, distinguished from a broadcast by its valid extent.
+  bool virtual_pair_gap = false;
+  const auto gap_valid = stl.valid_elements.find({0});
+  if (stl.element_arrangement == ElementArrangement::DL16_TO_FP32 &&
+      device_rank >= 3 && stl.device_size[0] == 2 && stl.stride_map[0] == 0 &&
+      gap_valid != stl.valid_elements.end() && gap_valid->second == 1 &&
+      stick_host_dim >= 0 && !stick_ambiguous &&
+      (stick_count_dev_dim < 0 || stl.device_size[stick_count_dev_dim] == 1)) {
+    auto& stick_tiles = tile_map[stick_host_dim];
+    if (stick_count_dev_dim >= 0) {
+      std::replace(stick_tiles.begin(), stick_tiles.end(), stick_count_dev_dim,
+                   0);
+    } else {
+      stick_tiles.push_back(0);
+    }
+    stick_count_dev_dim = 0;
+    virtual_pair_gap = true;
+  }
+
   // The host strides based on stride_map, used for remainder calculation.
   std::vector<int64_t> host_strides(device_rank, 1);
   // The device strides are always contiguous strides for device sizes.
@@ -485,6 +508,10 @@ auto get_device_stride_infos(
       continue;
     }
     host_strides[i] = stl.stride_map[i];
+  }
+
+  if (virtual_pair_gap) {
+    host_strides[0] = stl.elems_per_stick() * strides[stick_host_dim];
   }
 
   // EA shuffle: describe the permutation between STANDARD and the staggered
