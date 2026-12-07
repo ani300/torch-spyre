@@ -2506,7 +2506,15 @@ def _has_staggered_ea(op_spec: OpSpec) -> bool:
     is_typecast = (
         not op_spec.is_reduction and len(op_spec.args) == 2 and in_eps != out_eps
     )
-    return is_typecast or out_arg.element_arrangement == ElementArrangement.DL16_TO_FP32
+    is_upcast_shuffle = op_spec.op == SHUFFLE_OP and any(
+        arg.element_arrangement == ElementArrangement.DL16_TO_FP32
+        for arg in op_spec.args
+    )
+    return (
+        is_typecast
+        or out_arg.element_arrangement == ElementArrangement.DL16_TO_FP32
+        or is_upcast_shuffle
+    )
 
 
 def _holds_stick_pair(arg: TensorArg, max_eps: int) -> bool:

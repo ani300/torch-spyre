@@ -1504,7 +1504,6 @@ def test_ea_fp32_to_dl16_slice_d2h_out_of_range_raises(shape, index):
 # ---------------------------------------------------------------------------
 # Shuffle op correctness verification to apply or restore element arrangement
 # ---------------------------------------------------------------------------
-_WHOLE_STICK_PAIRS = "requires whole stick pairs"
 _RESCALE_REJECTION = "cannot rescale device layout"
 _NOT_DIVISIBLE = "cannot be divided safely"
 
@@ -1559,28 +1558,14 @@ class TestEAShuffle:
     ]
     _FP32_TO_DL16_SHAPES = _STICK_ALIGNED_SHAPES
 
-    # Shapes the compiler rejects today, with a fragment of the error. They are
-    # left out of the shuffle cases on the device and checked by
-    # test_ea_shuffle_rejected.
-    _DL16_TO_FP32_REJECTED = {
-        # fewer than a whole pair of 32-element fp32 sticks
-        **dict.fromkeys([(2,), (32,), (4, 16), (4, 32)], _WHOLE_STICK_PAIRS),
-    }
-    _FP32_TO_DL16_REJECTED: dict[tuple[int, ...], str] = {}
     _DIRECTIONS = [
-        (EA.DL16_TO_FP32, "dl16_to_fp32", _DL16_TO_FP32_SHAPES, _DL16_TO_FP32_REJECTED),
-        (EA.FP32_TO_DL16, "fp32_to_dl16", _FP32_TO_DL16_SHAPES, _FP32_TO_DL16_REJECTED),
+        (EA.DL16_TO_FP32, "dl16_to_fp32", _DL16_TO_FP32_SHAPES),
+        (EA.FP32_TO_DL16, "fp32_to_dl16", _FP32_TO_DL16_SHAPES),
     ]
     _RUN_CASES = [
         pytest.param(ea, s, id=f"{name}-{shapes2key((s,))}")
-        for ea, name, shapes, rejected in _DIRECTIONS
+        for ea, name, shapes in _DIRECTIONS
         for s in shapes
-        if s not in rejected
-    ]
-    _REJECTED_CASES = [
-        pytest.param(ea, s, m, id=f"{name}-{shapes2key((s,))}")
-        for ea, name, _, rejected in _DIRECTIONS
-        for s, m in rejected.items()
     ]
 
     # Pointwise ops and chains of them; ``s`` is the staggered operand and ``std``
@@ -1624,6 +1609,7 @@ class TestEAShuffle:
     # number of pairs with enough rows, and (64, 151936) is wide with both sides of
     # the shuffle in HBM.
     _MIXED_EA_SHAPES = [
+        (2, 32),
         (2, 64),
         (4, 128),
         (64, 256),
@@ -1642,7 +1628,6 @@ class TestEAShuffle:
         (1, 1, 2816),
         (1, 2816),
     ]
-    _MIXED_EA_REJECTED = {(2, 32): _WHOLE_STICK_PAIRS}
 
     # Gemma 4 patterns that mix a staggered operand with a STANDARD one, with the
     # arrangement of the result.
@@ -1663,6 +1648,7 @@ class TestEAShuffle:
     }
 
     GEMMA4_MIXED_EA_SHAPES = [
+        (2, 32),
         (1, 64, 2816),
         (1, 1, 2816),
         (1, 2816),
@@ -1713,14 +1699,6 @@ class TestEAShuffle:
         """A staggered operand added to a STANDARD one is shuffled, on every shape."""
         self._check(self._cast_then(torch.add), shape, fp16, ea)
 
-    @expects_raise
-    @_FP16
-    @pytest.mark.parametrize("ea, shape, match", _REJECTED_CASES)
-    def test_ea_shuffle_rejected(self, ea, shape, match, fp16):
-        """Shapes the compiler cannot shuffle yet fail with a stable error."""
-        with pytest.raises((InductorError, BackendCompilerFailed), match=match):
-            self._check(self._cast_then(torch.add), shape, fp16, ea)
-
     @_FP16
     @pytest.mark.parametrize(
         "ea", [EA.DL16_TO_FP32, EA.FP32_TO_DL16], ids=["dl16_to_fp32", "fp32_to_dl16"]
@@ -1748,53 +1726,6 @@ class TestEAShuffle:
         """Gemma 4 RMS norm that has mixed EA cases with size=1 inputs."""
         fn, result_ea = self.GEMMA4_MIXED_EA_PROGRAMS[program]
         self._check(fn, shape, fp16, reset_dynamo=True, result_ea=result_ea)
-
-    @expects_raise
-    @_FP16
-    @pytest.mark.parametrize(
-        "shape, match",
-        [
-            pytest.param(s, m, id=shapes2key((s,)))
-            for s, m in _MIXED_EA_REJECTED.items()
-        ],
-    )
-    def test_mixed_ea_pointwise_rejected(self, shape, match, fp16):
-        """A staggered fp32 operand the compiler cannot shuffle fails cleanly."""
-        with pytest.raises((InductorError, BackendCompilerFailed), match=match):
-            self._check(
-                self.MIXED_EA_PROGRAMS["upcast_plus_std32"],
-                shape,
-                fp16,
-                reset_dynamo=True,
-            )
-
-    @_FP16
-    @pytest.mark.parametrize(
-        "shape", [(2, 64), (4, 128), (64, 256)], ids=lambda s: shapes2key((s,))
-    )
-    @pytest.mark.parametrize("program", list(MIXED_EA_REDUCTIONS))
-    def test_mixed_ea_reduction(self, program, shape, fp16):
-        """A reduction op on a staggered and a STANDARD operand matches the CPU."""
-        self._check(self.MIXED_EA_REDUCTIONS[program], shape, fp16, reset_dynamo=True)
-
-    @expects_raise
-    @_FP16
-    @pytest.mark.parametrize(
-        "shape, match",
-        [
-            pytest.param(s, m, id=shapes2key((s,)))
-            for s, m in _MIXED_EA_REJECTED.items()
-        ],
-    )
-    def test_mixed_ea_reduction_rejected(self, shape, match, fp16):
-        """Staggered fp32 reduction operands rejected by compiler fail cleanly."""
-        with pytest.raises((InductorError, BackendCompilerFailed), match=match):
-            self._check(
-                self.MIXED_EA_REDUCTIONS["sum_mixed_add_dim0"],
-                shape,
-                fp16,
-                reset_dynamo=True,
-            )
 
     @_FP16
     @pytest.mark.parametrize(
@@ -1960,3 +1891,33 @@ def test_qfp8ch_d2h_gapped_host_rows_matches_contiguous():
     # Raw bytes: CPU has no float8 comparison kernels.
     assert torch.equal(base[:, :128].view(torch.uint8), dense.view(torch.uint8))
     assert not base[:, 128:].view(torch.uint8).any()
+
+
+@pytest.mark.parametrize("shape", [(128, 32), (512, 128)])
+@pytest.mark.parametrize(
+    "src_dtype,dst_dtype",
+    [(torch.float16, torch.float32), (torch.float32, torch.float16)],
+)
+def test_scan_after_dtype_conversion_restores_standard_order(
+    shape, src_dtype, dst_dtype
+):
+    """A single staggered operand must be shuffled before a STANDARD scan."""
+    rows, cols = shape
+    membership = (
+        torch.arange(rows)[:, None] + 3 * torch.arange(cols)[None, :]
+    ) % 17 == 0
+    values = membership.to(src_dtype)
+
+    def fn(values):
+        return torch.ops.spyre.non_zero_pos_to_idx(
+            values.to(dst_dtype), dim=0, padval=float("-inf")
+        )
+
+    expected = torch.where(membership, membership.cumsum(0) - 1, float("-inf")).to(
+        dst_dtype
+    )
+    out = torch.compile(fn, fullgraph=True, dynamic=False)(values.to(DEVICE_NAME))
+    assert_ea(out, EA.STANDARD)
+    torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0)
+
+

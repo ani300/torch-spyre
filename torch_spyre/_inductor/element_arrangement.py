@@ -436,13 +436,21 @@ def _mark_mismatched_ea(
         in_str = ", ".join(_get_compact_buf_info(graph, n, s) for n, s in stls.items())
         stls_no_const = _without_constants(graph, stls)
 
-        if is_topk(op):
+        if is_topk(op) or isinstance(op.data, Scan):
+            # Scans commit to STANDARD output layouts, just like top-k. Even
+            # one staggered input must be shuffled: the generic mixed-EA rule
+            # below cannot detect a mismatch in a single-operand scan.
             targets = {
                 n: EA.STANDARD
                 for n, s in stls_no_const.items()
                 if s.element_arrangement != EA.STANDARD
             }
-            reason = "topk_requires_STANDARD" if targets else "topk_already_STANDARD"
+            family = "scan" if isinstance(op.data, Scan) else "topk"
+            reason = (
+                f"{family}_requires_STANDARD"
+                if targets
+                else f"{family}_already_STANDARD"
+            )
             _log_ea_decision(
                 op_name, op_type, out_shape, out_ea, in_str, targets, reason
             )
