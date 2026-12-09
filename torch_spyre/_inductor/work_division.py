@@ -65,6 +65,7 @@ from .pass_utils import (
     concretize_expr,
     device_coordinates,
     get_mem_deps_from_rw,
+    indirect_store_entry_syms,
     input_layout_for_operation,
     invert_per_core_view,
     is_restickify_coords,
@@ -473,6 +474,8 @@ class OpIterationSpace:
             instead of elements (see :func:`adjust_it_space_for_sticks`).
         stick_vars: Maps each stick var to its largest elements-per-stick
             count across the tensor deps.
+        indirect_store_entry_vars: Independent scatter-entry axes. Overwrite
+            stores require unique indices to split these axes without races.
     """
 
     input_tds: list[TensorDep]
@@ -480,6 +483,7 @@ class OpIterationSpace:
     it_space: dict[Symbol, Expr]
     it_space_adjusted: dict[Symbol, Expr]
     stick_vars: dict[Symbol, int]
+    indirect_store_entry_vars: frozenset[Symbol] = frozenset()
 
     @property
     def tensor_deps(self) -> list[TensorDep]:
@@ -492,7 +496,7 @@ class OpIterationSpace:
             for e in self.output_td.device_coords[:-1]
             for v in e.free_symbols
             if isinstance(v, Symbol)
-        }
+        } | self.indirect_store_entry_vars
 
     @functools.cached_property
     def reduction_vars(self) -> list[Symbol]:
@@ -532,6 +536,7 @@ def make_op_iteration_space(
         it_space=it_space,
         it_space_adjusted=it_space_adjusted,
         stick_vars=stick_vars,
+        indirect_store_entry_vars=frozenset(indirect_store_entry_syms(op)),
     )
 
 
