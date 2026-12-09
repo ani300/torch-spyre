@@ -1,6 +1,6 @@
-# RFC 48 decode probes
+# RFC 48 packing and decode probes
 
-The standalone [probe script](rfc48_decode_probe.py) isolates the decode failures encountered with RFC 48.
+The standalone [probe script](rfc48_decode_probe.py) isolates packing, decode layout, and loop behavior encountered with RFC 48.
 They import only PyTorch and torch-spyre, and compare successful device results
 against independent CPU values. Run one process at a time on the accelerator.
 
@@ -71,3 +71,25 @@ reaches a separate active-count layout guard: `active_count buffer buf19 is
 stored DL16_TO_FP32: its first physical value is not its first logical value`.
 This is a rejection of the count's physical arrangement; successful execution
 of complete application decode has not been established.
+
+## A17b row-indexed token-list packing
+
+```bash
+TORCHINDUCTOR_FORCE_DISABLE_CACHES=1 python tools/rfc48_decode_probe.py --case a17b --tokens 512
+TORCHINDUCTOR_FORCE_DISABLE_CACHES=1 python tools/rfc48_decode_probe.py --case a17b --tokens 8192
+TORCHINDUCTOR_FORCE_DISABLE_CACHES=1 python tools/rfc48_decode_probe.py --case a17b-loop --tokens 512
+```
+
+A17b uses `destination.index_put((addresses,), token_ids)`, with destination
+`[E*T,32]`, unique INT32 row addresses `[T,K]`, and INT32 token sticks
+`[T,1,32]` broadcast over K. The address stick is on T, matching the RFC.
+The probe compares every destination element against its CPU reference,
+including unwritten slots initialized to the pad token T. Override
+`--experts` and `--top-k` to check smaller shapes.
+
+These cases require torch-spyre #6830 or its equivalent fixes. With the PR
+applied to the RFC48 integration stack, A17b passes at T64/E4/K2,
+T512/E128/K8, and T8192/E128/K8. The `a17b-loop` case also passes at
+T512/E128/K8: it packs the list and consumes it in one looped gather,
+without scan/count operations or FFNs. This does not validate complete
+nested prefill, which still reports a device compute fault on this stack.

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 
-"""Standalone reproducers for RFC 48 decode layout and loop failures."""
+"""Standalone reproducers for RFC 48 packing, decode layout, and loop failures."""
 
 import argparse
 import warnings
@@ -28,16 +28,89 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--case",
-        choices=("clone", "scatter", "expanded-index", "index-copy", "gather-loop"),
+        choices=(
+            "clone",
+            "scatter",
+            "expanded-index",
+            "index-copy",
+            "gather-loop",
+            "a17b",
+            "a17b-loop",
+        ),
         default="scatter",
     )
     parser.add_argument("--batch", type=int, default=32)
+    parser.add_argument("--tokens", type=int, default=512)
+    parser.add_argument("--experts", type=int, default=128)
+    parser.add_argument("--top-k", type=int, default=8)
     parser.add_argument("--trips", type=int, choices=(1, 2, 3, 4), default=3)
     args = parser.parse_args()
     warnings.filterwarnings("error", category=FallbackWarning)
     print(f"torch={torch.__version__}; torch_spyre={torch_spyre.__file__}", flush=True)
 
-    if args.case == "gather-loop":
+    if args.case in ("a17b", "a17b-loop"):
+        from torch_spyre._C import SpyreTensorLayout
+
+        tokens, experts, top_k = args.tokens, args.experts, args.top_k
+        generator = torch.Generator().manual_seed(48)
+        selected = (
+            torch.rand(tokens, experts, generator=generator).topk(top_k, 1).indices
+        )
+        membership = torch.zeros(tokens, experts, dtype=torch.bool).scatter(
+            1, selected, True
+        )
+        slots = (membership.cumsum(0) - 1).gather(1, selected)
+        addresses = (selected * tokens + slots).to(torch.int32)
+        ids = (
+            torch.arange(tokens, dtype=torch.int32)
+            .reshape(tokens, 1, 1)
+            .expand(tokens, 1, 32)
+            .contiguous()
+        )
+
+        def pack_ids(ids, addresses):
+            destination = torch.full(
+                (experts * tokens, 32), tokens, dtype=ids.dtype, device=ids.device
+            )
+            return destination.index_put((addresses,), ids)
+
+        expected = pack_ids(ids, addresses)
+        torch.zeros(1).to("spyre")
+        layout = SpyreTensorLayout([tokens, top_k], [top_k, 1], torch.int32, [1, 0])
+        ids_device = ids.to("spyre")
+        addresses_device = addresses.to("spyre", device_layout=layout)
+        if args.case == "a17b":
+            result = torch.compile(pack_ids, fullgraph=True, dynamic=False)(
+                ids_device, addresses_device
+            )
+        else:
+            values = torch.cat((ids[:, 0, :], torch.zeros(1, 32, dtype=torch.int32)))
+            expected = values[
+                expected.reshape(experts, tokens, 32)[:, :, 0].long()
+            ].sum(0, dtype=torch.int32)
+
+            def pack_and_gather(ids, addresses, values):
+                packed = pack_ids(ids, addresses).reshape(experts, tokens, 32)
+
+                def body(carry, tiles):
+                    expert_ids, source = tiles
+                    rows = expert_ids.squeeze(0)[:, 0].long()
+                    return carry + source.index_select(0, rows), None
+
+                return for_each_tile(
+                    body,
+                    (packed, values),
+                    dims=(0, None),
+                    tile_size=1,
+                    init=torch.zeros(
+                        (tokens, 32), dtype=values.dtype, device=values.device
+                    ),
+                )[0]
+
+            result = torch.compile(pack_and_gather, fullgraph=True, dynamic=False)(
+                ids_device, addresses_device, values.to("spyre")
+            )
+    elif args.case == "gather-loop":
 
         def selected_columns(score, ids, count):
             def body(carry, tiles):
