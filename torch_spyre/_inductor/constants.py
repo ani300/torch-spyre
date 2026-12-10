@@ -261,28 +261,6 @@ TOPK_MAX_K = 128
 FP16_TOPK_MAX_DIM = 1024
 BF16_TOPK_MAX_DIM = 256
 
-# count_non_zero_{round_up,div_ceil}: count the non-zeros along the reduction
-# dim, then round the count up to a multiple of `roundup` or divide it by
-# `divisor` and round up. The output keeps the reduced dim with size 1.
-COUNT_NON_ZERO_ROUND_UP_OP = "count_non_zero_round_up"
-COUNT_NON_ZERO_DIV_CEIL_OP = "count_non_zero_div_ceil"
-COUNT_NON_ZERO_OPS = frozenset({COUNT_NON_ZERO_ROUND_UP_OP, COUNT_NON_ZERO_DIV_CEIL_OP})
-# In fp16 at most this many elements can be reduced (the count must stay exact),
-# and `roundup` / `divisor` can be at most FP16_COUNT_NON_ZERO_MAX_CONSTANT.
-FP16_COUNT_NON_ZERO_MAX_REDUCED = 1023
-FP16_COUNT_NON_ZERO_MAX_CONSTANT = 1024
-
-# count_non_zero_{round_up,div_ceil}: count the non-zeros along the reduction
-# dim, then round the count up to a multiple of `roundup` or divide it by
-# `divisor` and round up. The output keeps the reduced dim with size 1.
-COUNT_NON_ZERO_ROUND_UP_OP = "count_non_zero_round_up"
-COUNT_NON_ZERO_DIV_CEIL_OP = "count_non_zero_div_ceil"
-COUNT_NON_ZERO_OPS = frozenset({COUNT_NON_ZERO_ROUND_UP_OP, COUNT_NON_ZERO_DIV_CEIL_OP})
-# In fp16 at most this many elements can be reduced (the count must stay exact),
-# and `roundup` / `divisor` can be at most FP16_COUNT_NON_ZERO_MAX_CONSTANT.
-FP16_COUNT_NON_ZERO_MAX_REDUCED = 1023
-FP16_COUNT_NON_ZERO_MAX_CONSTANT = 1024
-
 NON_ZERO_POS_TO_IDX_OP = "non_zero_pos_to_idx"
 SCAN_OPS = frozenset({NON_ZERO_POS_TO_IDX_OP})
 # The counter is held in the input dtype. A float16 tensor lives on the device in
@@ -290,6 +268,17 @@ SCAN_OPS = frozenset({NON_ZERO_POS_TO_IDX_OP})
 # same limit as FP16_TOPK_MAX_DIM, #5847); float32 is exact up to 2**24.
 NON_ZERO_POS_TO_IDX_MAX_LEN = 1024
 NON_ZERO_POS_TO_IDX_MAX_LEN_FP32 = 2**24
+
+# count_non_zero_{round_up,div_ceil}: count the non-zeros along the reduction
+# dim, then round the count up to a multiple of `roundup` or divide it by
+# `divisor` and round up. The output keeps the reduced dim with size 1.
+COUNT_NON_ZERO_ROUND_UP_OP = "count_non_zero_round_up"
+COUNT_NON_ZERO_DIV_CEIL_OP = "count_non_zero_div_ceil"
+COUNT_NON_ZERO_OPS = frozenset({COUNT_NON_ZERO_ROUND_UP_OP, COUNT_NON_ZERO_DIV_CEIL_OP})
+# In fp16 at most this many elements can be reduced (the count must stay exact),
+# and `roundup` / `divisor` can be at most FP16_COUNT_NON_ZERO_MAX_CONSTANT.
+FP16_COUNT_NON_ZERO_MAX_REDUCED = 1023
+FP16_COUNT_NON_ZERO_MAX_CONSTANT = 1024
 
 LAYOUT_LABELS = ["OUTPUT", "KERNEL", "INPUT", "KERNEL_IDX"]
 MATMUL_LAYOUT_LABELS = ["INPUT", "KERNEL", "OUTPUT", "KERNEL_IDX"]

@@ -13828,7 +13828,6 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
 
         self.compare_with_cpu(fn, x, run_eager=False, atol=0, rtol=0)
 
-
     def test_sort_cpu(self, x, dim: int, descending: bool):
         # A sort only permutes its input, so values and indices are compared
         # exactly (the default tolerance would let integer indices through off by
