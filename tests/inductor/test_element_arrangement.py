@@ -24,13 +24,13 @@ Tests all 4 conversion cases:
 4. FP32→FP16 with DL16_TO_FP32 → STANDARD
 """
 
+import json
 import math
 from unittest import mock
 
 import pytest
 import sympy
 import torch
-from torch._dynamo.exc import BackendCompilerFailed
 from torch._inductor.dependencies import MemoryDep
 from torch._inductor.exc import InductorError
 from torch._inductor.ir import ComputedBuffer, Pointwise
@@ -48,6 +48,7 @@ from torch_spyre._inductor.propagate_hints import spyre_hint
 from torch_spyre._inductor.wsr import propagate_named_dims as pnd
 from utils_inductor import (
     cached_randn,
+    capture_backend_output_dirs,
     expects_raise,
     shapes2key,
 )
@@ -896,17 +897,43 @@ def test_cat_of_staggered_along_stick_dim_with_tail(conversion):
     assert torch.equal(restored.cpu(), round_trip(a, b))
 
 
+def _shuffle_stick_extents(directories) -> list[int]:
+    """The stick dim extent each ``shuffle`` SDSC in ``directories`` iterates."""
+    extents = []
+    for directory in directories:
+        for path in directory.glob("sdsc_*.json"):
+            for name, root in json.loads(path.read_text()).items():
+                if not name.endswith("shuffle"):
+                    continue
+                for dsc in root["dscs_"]:
+                    spec = dsc["shuffle"]
+                    (stick,) = spec["primaryDsInfo_"]["OUTPUT"]["stickDimOrder_"]
+                    extents.append(spec["N_"][f"{stick}_"])
+    return extents
+
+
 @pytest.mark.parametrize("conversion", list(_STAGGERING_CONVERSIONS))
 def test_staggered_pad_fills_partial_last_unit(conversion):
-    """A non-zero pad fill ending in a partial stagger unit lands on its elements."""
+    """A non-zero pad fill ending in a partial stagger unit lands on its elements.
+
+    The fill is a shuffle into the last FP16 stick's worth of the output, and it
+    iterates that window only: iterating the output's whole stick dim from the
+    window's start would write past the end of the output.
+    """
     dtype, convert, expected_ea, restore = _STAGGERING_CONVERSIONS[conversion]
     a = _small_int_fp16((4, 64), 7).to(dtype)
 
     def fn(a):
         return torch.nn.functional.pad(convert(a), (0, 36), value=5.0)
 
-    out = torch.compile(fn)(a.to(DEVICE_NAME))
+    torch._dynamo.reset()
+    with (
+        torch._inductor.config.patch(force_disable_caches=True),
+        capture_backend_output_dirs() as directories,
+    ):
+        out = torch.compile(fn)(a.to(DEVICE_NAME))
     assert_ea(out, expected_ea)
+    assert _shuffle_stick_extents(directories) == [64]
 
     def round_trip(a):
         return restore(fn(a))
@@ -1492,6 +1519,11 @@ def _rms_norm_fp32(h):
     return (x * torch.rsqrt((x * x).mean(-1, keepdim=True) + 1e-6)).to(h.dtype)
 
 
+# Reductions over the stick dim of a staggered operand. With a (2, 32) operand the
+# stick dim covers half of a stick pair.
+_STICK_DIM_REDUCTIONS = ("sum_dim1", "mean_dim1")
+
+
 class TestEAShuffle:
     # Shapes for both directions: stick-aligned, shorter than a stick, ending
     # inside a stick; ranks 1 to 4. (256,) has more than one fp32 stick pair, to
@@ -1749,6 +1781,36 @@ class TestEAShuffle:
                 (1, 128),
                 fp16,
                 ea=EA.FP32_TO_DL16,
+                reset_dynamo=True,
+            )
+
+    @_FP16
+    @pytest.mark.parametrize(
+        "program, shape",
+        [
+            pytest.param(program, shape, id=f"{program}-{shapes2key((shape,))}")
+            for program in MIXED_EA_REDUCTIONS
+            for shape in [(2, 32), (2, 64), (4, 128), (64, 256)]
+            if not (shape == (2, 32) and program in _STICK_DIM_REDUCTIONS)
+        ],
+    )
+    def test_mixed_ea_reduction(self, program, shape, fp16):
+        """A reduction op on a staggered and a STANDARD operand matches the CPU."""
+        self._check(self.MIXED_EA_REDUCTIONS[program], shape, fp16, reset_dynamo=True)
+
+    @expects_raise
+    @_FP16
+    @pytest.mark.parametrize("program", _STICK_DIM_REDUCTIONS)
+    def test_mixed_ea_reduction_within_stick_pair_rejected(self, program, fp16):
+        """A reduction over a staggered stick dim ending inside its stick pair."""
+        # TODO(#4014): positive once a reduction reads only the live lanes of a
+        # staggered stick.
+        x, y = self._operands(EA.DL16_TO_FP32, (2, 32), fp16)
+        with pytest.raises(InductorError, match="which holds them in groups of 64"):
+            _run(
+                self.MIXED_EA_REDUCTIONS[program],
+                x.to(DEVICE_NAME),
+                y.to(DEVICE_NAME),
                 reset_dynamo=True,
             )
 

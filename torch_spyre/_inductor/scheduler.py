@@ -96,14 +96,8 @@ class CountedLoopSchedulerNode(FusedSchedulerNode):
 
 
 def _resolve_count_source(loop, source, enclosing: tuple) -> None:
-    """Turn the loop's ``LoopCountSource`` into its ``CountSource``, now that
-    pooling has placed the count buffer. Only a count in this bundle's pool is
-    supported, stored as IEEE_FP32. General reads require STANDARD order,
-    the default device layout and one stick per row, so an element offset
-    times the item size is a device byte offset. A padded DL16_TO_FP32
-    [1, 32] origin scalar also works: its first logical value stays at the
-    allocation origin. Its full layout is checked below; moving reads and
-    other layouts still require physical address calculation.
+    """Resolve a pooled FP32 count using STANDARD addressing or the padded
+    DL16_TO_FP32 [1, 32] origin layout.
 
     A count passed straight in from the host (a graph input) is a kernel
     input, which ``CountSource`` has no field for yet: it is refused here.
@@ -144,10 +138,8 @@ def _resolve_count_source(loop, source, enclosing: tuple) -> None:
     arrangement = device_layout.element_arrangement
     size = [int(s) for s in layout.size]
     if arrangement == ElementArrangement.DL16_TO_FP32:
-        # The upcast splits four-element groups across a pair of FP32 sticks,
-        # but logical lane zero remains physical lane zero. Only the captured
-        # padded scalar layout is supported; host contiguity alone is not a
-        # proof that a raw FP32 read uses the right physical address.
+        # In this padded scalar layout, logical lane zero is physical lane zero.
+        # Contiguity alone does not establish the count's device address.
         expected_origin = SpyreTensorLayout(
             [2, 1, 1, 32],
             [0, 32, 0, 1],
