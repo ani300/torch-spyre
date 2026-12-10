@@ -47,18 +47,6 @@
 namespace spyre {
 namespace {
 
-template <typename Runtime>
-flex::RuntimeStream* createRuntimeStream(Runtime* runtime,
-                                         flex::RuntimeStreamPriority priority,
-                                         bool track_hazards) {
-  if constexpr (requires { runtime->createStream(priority, track_hazards); }) {
-    return runtime->createStream(priority, track_hazards);
-  } else {
-    // The legacy zero-valued mode is STRICT_ORDERING.
-    return runtime->createStream(priority, {}, track_hazards);
-  }
-}
-
 // Bound the device descriptor to the whole sticks covering the view, then
 // rebase DCI onto that staging buffer. When Flex's transfer spans this range
 // from offset zero, it can reuse the DCI instead of constructing another
@@ -667,9 +655,8 @@ void initializeStreamPoolImpl(c10::DeviceIndex device_index) {
         "Host compute stream id ", sid,
         " is already registered; only one Spyre device per process is "
         "supported.");
-    pool.stream_handle_map[sid] =
-        createRuntimeStream(runtime, flex::RuntimeStreamPriority::NORMAL,
-                            get_hazard_tracker_enabled());
+    pool.stream_handle_map[sid] = runtime->createStream(
+        flex::RuntimeStreamPriority::NORMAL, get_hazard_tracker_enabled());
     pool.host_compute_streams[device_index].push_back(sid);
   }
   pool.next_host_compute_idx[device_index] = 0;
@@ -820,8 +807,8 @@ SpyreStream getStreamFromPool(c10::Device device, int priority) {
     flex::RuntimeStreamPriority streamPriority =
         priority < 0 ? flex::RuntimeStreamPriority::HIGH
                      : flex::RuntimeStreamPriority::NORMAL;
-    flex::RuntimeStream* flex_handle = createRuntimeStream(
-        runtime, streamPriority, get_hazard_tracker_enabled());
+    flex::RuntimeStream* flex_handle =
+        runtime->createStream(streamPriority, get_hazard_tracker_enabled());
     pool.stream_handle_map[stream_id] = flex_handle;
   }
 

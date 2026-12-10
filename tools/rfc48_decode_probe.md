@@ -31,7 +31,7 @@ a materialized `[128,32]` integer index; the other cases explicitly select
 alternative interfaces. All positions are unique, so duplicate sink writes
 cannot explain this failure.
 
-| Case | Result with the compiled sentient stack |
+| Case | Result with the earlier compiled sentient stack |
 | --- | --- |
 | Materialized full-rank index | Deeptools index-stick/chunk-loop-order rejection |
 | One-dimensional index expanded inside compile | Exact pass |
@@ -45,8 +45,8 @@ dimension to equal the index tensor's stick dimension, which is the dummy lane
 dimension. The assertion is in `L3DlOpsScheduler.cpp:7789` in the source used
 for the existing build. Explicit contiguity does not change those dimensions.
 
-The successful alternatives isolate full-rank index handling; the application
-continues to exercise the RFC's scatter operation directly.
+The successful alternatives isolate full-rank index handling. The application
+now uses the RFC's row-indexed A17b `index_put` expression described below.
 
 ## Padding-copy loop membership
 
@@ -66,11 +66,12 @@ input, with no per-trip tiled axes. The numerical probe passes with the fix.
 Regression coverage checks batches 1/8/32 and dynamic counts 3/1/4. The fix
 applies independently to main, without any unmerged MoE PRs.
 
-After this fix, full application decode clears the membership rejection and
-reaches a separate active-count layout guard: `active_count buffer buf19 is
+Before torch-spyre #7058, application decode cleared the membership rejection
+and reached a separate active-count layout guard: `active_count buffer buf19 is
 stored DL16_TO_FP32: its first physical value is not its first logical value`.
-This is a rejection of the count's physical arrangement; successful execution
-of complete application decode has not been established.
+The merged origin-read fix accepts lane zero of this arrangement. Batch-8
+decode now passes at E=128, K=8, H=M=64 on the refreshed integration stack;
+Gemma model-dimension decode remains a separate validation task.
 
 ## A17b row-indexed token-list packing
 
@@ -93,3 +94,26 @@ T512/E128/K8, and T8192/E128/K8. The `a17b-loop` case also passes at
 T512/E128/K8: it packs the list and consumes it in one looped gather,
 without scan/count operations or FFNs. This does not validate complete
 nested prefill, which still reports a device compute fault on this stack.
+
+## December 10 refreshed lower-stack build
+
+The refreshed `sentient/` Flex exposes
+`createStream(RuntimeStreamPriority, bool)`. The integration branches now
+call that API directly; the temporary legacy-signature wrapper is removed.
+The native extension was rebuilt with collective support enabled:
+
+```bash
+USE_SPYRE_CCL=1 python setup.py build_ext --inplace --force
+```
+
+Flex, libaiupti, and spyre-comms resolve under `sentient/`; the compiler is
+`sentient/deeptools/bin/dbo-opt`. Senlib remains under `/opt/ibm/spyre/senlib`.
+The CCL constructor is present, but multi-card execution was not tested.
+
+On this rebuild, 28 stream, copy, padded-input-clone, and changing-count
+checks pass with five passing subtests. A17b remains exact at 8192 tokens.
+HF batch-8 decode passes at E=128, K=8, H=M=64, with maximum absolute error
+`1.706e-5`. Full HF 512-token prefill still reports `ComputeHardwareError`
+`0x9b01`. The refreshed lower stack does not clear that composition fault.
+These small-FFN checks do not establish Gemma model-dimension decode or
+performance.
