@@ -588,8 +588,16 @@ ALL_DTYPES = [
 
 ALL_DTYPE_PAIRS = [(src, dst) for src in ALL_DTYPES for dst in ALL_DTYPES if src != dst]
 
+# Message of the guard in spyre_kernel.py that rejects a sum over an unaligned
+# staggered stick dim (#4014).
+_STAGGERED_SUM_REJECTED = "which holds them in groups of 64"
+
 TO_DTYPE_OP_SHAPES_UNALIGNED = [
-    (68,),  # 1D unaligned: 68 > 1 fp16 stick (64 elems), not a multiple of 64
+    (100,),  # 1D unaligned; staggered sums are rejected (#4014)
+    (68,),  # 1D unaligned, 4 past a stick: one tail run of padding, so it is correct
+    (60,),  # 1D unaligned, 4 short of a stick
+    (65,),  # 1D unaligned, 1 past a stick
+    (4, 60),  # 2D unaligned, 4 short of a stick
     (4, 16),
     (4, 68),
     (4, 32),  # exactly 1 fp32 stick -- shape[-1] < 32 check should NOT apply here
@@ -1501,7 +1509,8 @@ _SORT_CASES = {
         False,
     ),
     # Sort dims over TOPK_MAX_K (128): spyre_topk peels them in chunks of 128.
-    # 165 leaves 37, padded to 40 so the last chunk splits across cores.
+    # 165 is rounded up to 256 (the input back-padded with -inf), peels as
+    # 128 + 128, and is narrowed back to 165.
     "2d_ties_peeling_n165_dim0_desc": (
         lambda dt: _sort_ties((165, 32), 11, dt),
         0,
@@ -1787,6 +1796,109 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
                 "2d_int64": (torch.randint(1, 100, (67, 256), dtype=torch.int64),),
                 "3d_int64": (torch.randint(1, 100, (3, 7, 64), dtype=torch.int64),),
                 "int64_ones": (torch.ones((256,), dtype=torch.int64),),
+            },
+        },
+        (
+            "test_log1p_fp32",
+            "test_log1p_op",
+        ): {
+            "ops_dict": {
+                "log1p": torch.log1p,
+            },
+            "param_sets": {
+                "2d_near_zero": (cached_randn((67, 256), dtype=torch.float32) * 0.01,),
+                "3d_pad_near_zero": (
+                    cached_randn((3, 7, 9), dtype=torch.float32) * 0.01,
+                ),
+                "tiny": (
+                    cached_randn(
+                        (64,), differentiation="log1p_tiny", dtype=torch.float32
+                    )
+                    * 1e-20,
+                ),
+                "wide": (
+                    cached_randn(
+                        (256,), differentiation="log1p_wide", dtype=torch.float32
+                    )
+                    * 4,
+                ),
+                "near_minus_one": (
+                    cached_randn(
+                        (64,),
+                        abs=True,
+                        differentiation="log1p_near_minus_one",
+                        dtype=torch.float32,
+                    )
+                    * 1e-3
+                    - 1,
+                ),
+                "large": (
+                    cached_randn(
+                        (64,),
+                        abs=True,
+                        differentiation="log1p_large",
+                        dtype=torch.float32,
+                    )
+                    * 1e30,
+                ),
+                "special": (
+                    torch.tensor(
+                        [0.0, -0.0, -1.0, -1.5, -math.inf, math.inf, math.nan, 3e38],
+                        dtype=torch.float32,
+                    ),
+                ),
+            },
+        },
+        (
+            "test_log1p_fp16",
+            "test_log1p_op",
+        ): {
+            "ops_dict": {
+                "log1p": torch.log1p,
+            },
+            # Rounded through bfloat16 so that the inputs are exact in DLFloat16 too.
+            "param_sets": {
+                "2d_near_zero_fp16": (
+                    (cached_randn((67, 256), differentiation="log1p_2d_fp16") * 0.01)
+                    .bfloat16()
+                    .half(),
+                ),
+                "3d_pad_fp16": (
+                    (cached_randn((3, 7, 9), differentiation="log1p_3d_fp16") * 0.1)
+                    .bfloat16()
+                    .half(),
+                ),
+                "tiny_fp16": (
+                    (cached_randn((64,), differentiation="log1p_tiny_fp16") * 1e-4)
+                    .bfloat16()
+                    .half(),
+                ),
+                "wide_fp16": (
+                    (cached_randn((256,), differentiation="log1p_wide_fp16") * 4)
+                    .bfloat16()
+                    .half(),
+                ),
+                "near_minus_one_fp16": (
+                    torch.arange(1, 65, dtype=torch.float16) / 256 - 1,
+                ),
+                "large_fp16": (
+                    (
+                        cached_randn(
+                            (64,), abs=True, differentiation="log1p_large_fp16"
+                        )
+                        * 1e4
+                    )
+                    .bfloat16()
+                    .half(),
+                ),
+                # No +inf: DLFloat16 holds it as its largest value, so log1p(+inf)
+                # is finite on device, as log(+inf) is.
+                "special_fp16": (
+                    torch.tensor(
+                        [0.0, -0.0, -1.0, -1.5, -math.inf, math.nan],
+                        dtype=torch.float16,
+                    ),
+                ),
             },
         },
         (
@@ -2753,8 +2865,8 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
                     256,
                     0,
                 ),
-                # k=165 peels as 128 + 37, and 37 is padded to 40 so the last
-                # chunk splits across cores. fp16, along the non-stick dim.
+                # k=165 is rounded up to 256, peels as 128 + 128, and is narrowed
+                # back to 165. fp16, along the non-stick dim.
                 "2d_k165_dim_0_peeling_padded_fp16": (
                     unique_randn_along_dim((256, 64), dim=0),
                     165,
@@ -2764,6 +2876,23 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
                 # peeled masking have an outer dim to carry the stick.
                 "1d_k4": (unique_randn_along_dim((256,), dim=0), 4, 0),
                 "1d_k35_n35_padded": (unique_randn_along_dim((35,), dim=0), 35, 0),
+                "2d_k8193_dim0_fp32": (
+                    unique_randn_along_dim((8193, 8), dim=0, dtype=torch.float32),
+                    8193,
+                    0,
+                ),
+                "2d_k8193_dim0_smallest_fp32": (
+                    unique_randn_along_dim((8193, 8), dim=0, dtype=torch.float32),
+                    8193,
+                    0,
+                    False,
+                ),
+                # The search dim is the stick, so the loop swaps it with dim 0.
+                "2d_k4097_dim1_fp32": (
+                    unique_randn_along_dim((16, 4200), dim=1, dtype=torch.float32),
+                    4097,
+                    1,
+                ),
                 "1d_k192_peeling": (unique_randn_along_dim((320,), dim=0), 192, 0),
                 "1d_k165_peeling_padded_fp32": (
                     unique_randn_along_dim((256,), dim=0, dtype=torch.float32),
@@ -2777,7 +2906,8 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
                     0,
                     False,
                 ),
-                # Smallest, peeled as 128 + 37 (padded to 40) and narrowed back.
+                # Smallest: k=165 rounded up to 256, peeled as 128 + 128 and
+                # narrowed back to 165.
                 "2d_k165_dim_0_peeling_padded_smallest_fp32": (
                     unique_randn_along_dim((256, 64), dim=0, dtype=torch.float32),
                     165,
@@ -3176,7 +3306,7 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
                     for dtype, suffix in _SORT_DTYPES
                     for name, (make, dim, descending) in _SORT_CASES.items()
                 },
-                # Sort-dim sizes 999 (unsplittable remainder) and 1024 (the fp16
+                # Sort-dim sizes 999 (rounded up to 1024) and 1024 (the fp16
                 # limit, FP16_TOPK_MAX_DIM). 1-D and sort along the stick dim are
                 # fp32 only: a 1-D fp16 sort of 1024 exceeds the per-core span.
                 **{
@@ -3212,7 +3342,7 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
                     False,
                 ),
                 "int32_dim0_desc": (_sort_ties((64, 8), 11, torch.int32), 0, True),
-                # n=192 peels as 128 + 64.
+                # n=192 is rounded up to 256 and peels as 128 + 128.
                 "int64_peeling_n192_dim0": (
                     _sort_ties((192, 32), 11, torch.int64),
                     0,
@@ -3224,8 +3354,14 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
                     0,
                     False,
                 ),
-                # n=129 peels as 128 + 1. The last chunk reaches the real -inf and
-                # re-takes an element already taken, so the index is duplicated.
+                "2d_dim0_n8193_fp32": (
+                    unique_randn_along_dim((8193, 8), dim=0, dtype=torch.float32),
+                    0,
+                    True,
+                ),
+                # n=129 is rounded up to 256 and peels as 128 + 128. The last chunk
+                # reaches the real -inf and re-takes an element already taken, so
+                # the index is duplicated.
                 "2d_dim0_n129_peeled_neginf_desc_fp32": (
                     unique_randn_along_dim(
                         (129, 32), dim=0, dtype=torch.float32
@@ -3233,8 +3369,9 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
                     0,
                     True,
                 ),
-                # n=257 peels as 128 + 128 + 1. Ascending, the NaN ranks last and
-                # a masked element takes its place: +inf with a duplicated index.
+                # n=257 is rounded up to 384 and peels as 3 x 128. Ascending, the
+                # NaN ranks last and a masked element takes its place: +inf with a
+                # duplicated index.
                 "2d_dim0_n257_peeled_nan_asc_fp32": (
                     unique_randn_along_dim(
                         (257, 32), dim=0, dtype=torch.float32
@@ -5921,6 +6058,32 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
             },
         },
         (
+            "test_cat_dtype_cast_consumer",
+            "test_cat_dtype_cast_consumer_cpu",
+        ): {
+            "ops_dict": {
+                "int32": torch.int32,
+                "int64": torch.int64,
+            },
+            "param_sets": {
+                "192x32": (
+                    torch.randint(0, 100, (192, 32)).to(torch.float16),
+                    torch.randint(0, 100, (192, 32)).to(torch.float16),
+                ),
+            },
+        },
+        (
+            "test_cat_fp32_promotion_consumer",
+            "test_cat_fp32_promotion_consumer_cpu",
+        ): {
+            "param_sets": {
+                "1x16x64x128": (
+                    cached_randn((1, 16, 64, 128), dtype=torch.float16),
+                    cached_randn((1, 1, 64, 128), dtype=torch.float32),
+                ),
+            },
+        },
+        (
             "test_stack_after_unaligned_split",
             "test_stack_after_unaligned_split_cpu",
         ): {
@@ -8236,6 +8399,41 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
                     True,
                     cached_randn((3, 7, 9, 31), dtype=torch.float32, scale=0.1),
                 ),
+                "bool_1d_dim_0": (
+                    0,
+                    True,
+                    cached_randint((64,), high=2) > 0,
+                ),
+                "bool_2d_dim_0": (
+                    0,
+                    True,
+                    cached_randint((67, 256), high=2) > 0,
+                ),
+                "bool_2d_dim_1": (
+                    1,
+                    True,
+                    cached_randint((67, 256), high=2) > 0,
+                ),
+                "int32_2d_dim_0": (
+                    0,
+                    True,
+                    cached_randint((67, 256), dtype=torch.int32),
+                ),
+                "int32_2d_dim_1": (
+                    1,
+                    True,
+                    cached_randint((67, 256), dtype=torch.int32),
+                ),
+                "int64_2d_dim_0": (
+                    0,
+                    True,
+                    cached_randint((67, 256), dtype=torch.int64),
+                ),
+                "int64_2d_dim_1": (
+                    1,
+                    True,
+                    cached_randint((67, 256), dtype=torch.int64),
+                ),
             },
         },
         ("test_sum_keepdim0", "test_sum_eager"): {
@@ -8356,6 +8554,89 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
                     False,
                     cached_randn((3, 7, 9, 31), dtype=torch.float32, scale=0.1),
                 ),
+                "bool_2d_dim_0": (
+                    0,
+                    False,
+                    cached_randint((67, 256), high=2) > 0,
+                ),
+                "bool_2d_dim_1": (
+                    1,
+                    False,
+                    cached_randint((67, 256), high=2) > 0,
+                ),
+                "int32_2d_dim_0": (
+                    0,
+                    False,
+                    cached_randint((67, 256), dtype=torch.int32),
+                ),
+                "int32_2d_dim_1": (
+                    1,
+                    False,
+                    cached_randint((67, 256), dtype=torch.int32),
+                ),
+                "int64_2d_dim_0": (
+                    0,
+                    False,
+                    cached_randint((67, 256), dtype=torch.int64),
+                ),
+                "int64_2d_dim_1": (
+                    1,
+                    False,
+                    cached_randint((67, 256), dtype=torch.int64),
+                ),
+            },
+        },
+        # Integer and bool sums are deterministic counts — compare exactly.
+        ("test_sum_default", "test_reduce_exact_cpu"): {
+            "ops_dict": {
+                "sum": torch.sum,
+            },
+            "param_sets": {
+                # bool_1d (64) and bool_2d (last dim 256) are aligned to the
+                # fp16 stick size (64 elements); they pass after the bool→fp32
+                # upcast because the staggered DL16_TO_FP32 input is aligned.
+                "bool_1d": (cached_randint((64,), high=2) > 0,),
+                "bool_2d": (cached_randint((67, 256), high=2) > 0,),
+                # Unaligned bool: the bool→fp32 upcast produces a staggered
+                # DL16_TO_FP32 tensor; the compiler rejects (Unsupported) a
+                # reduction of a staggered input whose stick-dim size is not within
+                # 4 of a multiple of 64, because the backend returns a wrong
+                # result (#4014).
+                "bool_1d_unaligned": (cached_randint((100,), high=2) > 0,),
+                "bool_2d_unaligned": (cached_randint((1, 855), high=2) > 0,),
+                # Full sum() of a 2-D tensor has two reduction variables, and the
+                # guard checks the stick-dim size of the reduced stick. 100 is
+                # unsafe, so this is rejected too.
+                "bool_2d_unaligned_multi": (cached_randint((4, 100), high=2) > 0,),
+                # Same problem from an fp16 compare intermediate (not a host
+                # bool, but still fp16-backed → DL16_TO_FP32 after upcast).
+                "bool_2d_unaligned_cmp": (
+                    cached_randn((1, 100), dtype=torch.float16) > 0,
+                ),
+                "int32_1d": (cached_randint((64,), dtype=torch.int32),),
+                "int32_2d": (cached_randint((67, 256), dtype=torch.int32),),
+                "int64_1d": (cached_randint((64,), dtype=torch.int64),),
+                "int64_2d": (cached_randint((67, 256), dtype=torch.int64),),
+            },
+            # TODO(#4014): unaligned staggered inputs raise Unsupported until the
+            # backend masking bug is fixed; then these become positive tests.
+            "expect_raise": {
+                "sum_bool_1d_unaligned": _STAGGERED_SUM_REJECTED,
+                "sum_bool_2d_unaligned": _STAGGERED_SUM_REJECTED,
+                "sum_bool_2d_unaligned_multi": _STAGGERED_SUM_REJECTED,
+                "sum_bool_2d_unaligned_cmp": _STAGGERED_SUM_REJECTED,
+            },
+        },
+        # Float sums use default tolerance (fp16/fp32 results are not exact).
+        ("test_sum_default", "test_reduce_cpu"): {
+            "ops_dict": {
+                "sum": torch.sum,
+            },
+            "param_sets": {
+                "fp16_1d": (cached_randn((64,), dtype=torch.float16),),
+                "fp16_2d": (cached_randn((67, 256), dtype=torch.float16),),
+                "fp32_1d": (cached_randn((64,), dtype=torch.float32),),
+                "fp32_2d": (cached_randn((67, 256), dtype=torch.float32),),
             },
         },
         # Reductions over an expand()-broadcast operand, across dim alignment,
@@ -12432,6 +12713,15 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
         else:
             self.compare_with_cpu(op, x, atol=1e-5, rtol=1e-5)
 
+    def test_log1p_op(self, op, x):
+        # Relative, with no absolute slack: near t = 0 the result is about t, so
+        # an absolute tolerance would accept log(1 + t), which is 0 there. The
+        # largest errors measured: fp32 5.9e-6, where log1p(t) reaches 1/64 and
+        # the log steps take over with their absolute error of about 1e-7; fp16
+        # 2.9e-3, about 1.5 DLFloat16 steps, where |t| passes 1/4.
+        rtol = 5e-3 if x.dtype == torch.float16 else 1e-5
+        self.compare_with_cpu(op, x, atol=0, rtol=rtol)
+
     def test_bool(self):
         dtype = torch.bool
         x = torch.randint(0, 2, (2, 64), dtype=dtype)
@@ -13071,6 +13361,14 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
     @pytest.mark.filterwarnings("ignore:Backend Spyre does not support int64")
     def test_reduce_cpu(self, op, x):
         self.compare_with_cpu(lambda x: op(x), x)
+
+    def test_reduce_exact_cpu(self, op, x):
+        """Like test_reduce_cpu but with exact (atol=0, rtol=0) comparison.
+
+        Used for integer/bool reductions whose results are deterministic counts.
+        atol=rtol=0.1 (the compare_with_cpu default) would accept 436 vs 442.
+        """
+        self.compare_with_cpu(lambda x: op(x), x, atol=0, rtol=0)
 
     @pytest.mark.filterwarnings("ignore::torch_spyre.ops.fallbacks.FallbackWarning")
     @pytest.mark.filterwarnings("ignore:Backend Spyre does not support int64")
@@ -13804,21 +14102,6 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
             with pytest.raises(Exception, match="the indices are held in"):
                 _compile_and_run(lambda x: torch.sort(x, dim=0), [x], "spyre")
 
-    @expects_raise
-    def test_topk_sort_peel_gate_rejected(self):
-        # Peeling unrolls one topk per 128 elements into the graph, so compile time
-        # grows with k. Past 8192 (64 chunks) topk and sort are refused instead of
-        # compiling for a very long time. TODO(#6261): positive once the peel is a
-        # for_each_tile loop and the gate is lifted.
-        x = torch.randn(8193, 8)
-        for fn in (
-            lambda x: torch.topk(x, 8193, dim=0),
-            lambda x: torch.topk(x, 8193, dim=0, largest=False),
-            lambda x: torch.sort(x, dim=0),
-        ):
-            with pytest.raises(Exception, match="limited to 8192"):
-                _compile_and_run(fn, [x], "spyre")
-
     def test_masking_ops_cpu(self, op, x, k: int, dim: int, fill_value: float):
         _, indices = torch.topk(x, k, dim=dim, largest=True)
         indices = indices.to(x.dtype)
@@ -14293,41 +14576,33 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
             run_eager=False,
         )
 
-    @expects_raise
-    def test_count_nonzero_float_dim0_rejected(self):
-        # count_nonzero sums x != 0 as an integer, and the compiled backend has no
-        # int32 sum.
-        # TODO: a missing feature, not a design limit. When it is implemented
-        # this stops raising, and the test has to become a positive one.
-        x = cached_randn((67, 256))
-        with pytest.raises(Exception, match=r"sum on DataFormats.IEEE_INT32"):
-            self.compare_with_cpu(
-                lambda x: torch.count_nonzero(x, dim=0),
-                x,
-                run_eager=False,
-            )
-
-    @expects_raise
-    def test_count_nonzero_bool_dim0_rejected(self):
-        # count_nonzero sums the bool as an integer, and the compiled backend has no
-        # int32 sum.
-        # TODO: a missing feature (see test_count_nonzero_float_dim0_rejected).
-        x = torch.tensor(
-            [
-                [True, False, True, False, True, False, True],
-                [False, False, True, True, False, True, False],
-                [True, True, False, False, True, False, False],
-                [False, True, False, True, False, True, True],
-                [True, False, False, True, True, False, True],
-            ],
-            dtype=torch.bool,
+    def test_count_nonzero_float_dim0(self):
+        # count_nonzero is (x != 0).sum(0). The reduction runs over a non-stick dim.
+        x = cached_randint((67, 256), high=2).to(torch.float16)
+        self.compare_with_cpu(
+            lambda x: torch.count_nonzero(x, dim=0),
+            x,
+            run_eager=False,
         )
-        with pytest.raises(Exception, match=r"sum on DataFormats.IEEE_INT32"):
-            self.compare_with_cpu(
-                lambda x: torch.count_nonzero(x, dim=0),
-                x,
-                run_eager=False,
-            )
+
+    def test_count_nonzero_float_dim1(self):
+        # Same input, reduced over the stick dim. The reduction consumes the stick, so
+        # the staggered element arrangement does not reach the output.
+        x = cached_randint((67, 256), high=2).to(torch.float16)
+        self.compare_with_cpu(
+            lambda x: torch.count_nonzero(x, dim=1),
+            x,
+            run_eager=False,
+        )
+
+    def test_count_nonzero_bool_dim0(self):
+        # count_nonzero on a host bool, reduced over a non-stick dim.
+        x = cached_randint((67, 256), high=2) > 0
+        self.compare_with_cpu(
+            lambda x: torch.count_nonzero(x, dim=0),
+            x,
+            run_eager=False,
+        )
 
     def test_logsumexp_keepdim0(self):
         x = cached_randn((67, 256), scale=0.1)
@@ -14339,9 +14614,10 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
 
     @expects_raise
     def test_nanmean_all_dims_rejected(self):
-        # nanmean counts the non-NaN values as an integer sum, and the compiled
-        # backend has no int32 sum.
-        # TODO: a missing feature (see test_count_nonzero_float_dim0_rejected).
+        # nanmean decomposes to a sum over where(isnan(x), 0, x), so it contains isnan,
+        # which has no Spyre lowering.
+        # TODO: a missing feature. When isnan is implemented this stops raising, and
+        # the test has to become a positive one.
         x = torch.tensor(
             [
                 [float("nan"), 1.0, -2.0, 3.0],
@@ -14350,7 +14626,7 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
             ],
             dtype=torch.float32,
         )
-        with pytest.raises(Exception, match=r"sum on DataFormats.IEEE_INT32"):
+        with pytest.raises(Exception, match=r"unimplemented operation isnan"):
             self.compare_with_cpu(lambda x: torch.nanmean(x), x, run_eager=False)
 
     # fp32 max, min and softmax over a stick dim that needs padding (100 is not a
@@ -15128,6 +15404,20 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
 
         self.compare_with_cpu(fn, a, b)
 
+    @pytest.mark.filterwarnings("ignore:Backend Spyre does not support int64")
+    def test_cat_dtype_cast_consumer_cpu(self, op, a, b):
+        def fn(a, b):
+            return torch.cat([a, b], dim=0).to(op).to(torch.float16)
+
+        self.compare_with_cpu(fn, a, b, run_eager=False, atol=0, rtol=0)
+
+    def test_cat_fp32_promotion_consumer_cpu(self, x, scale):
+        def fn(x, scale):
+            rotated = torch.cat((-x[..., 64:], x[..., :64]), dim=-1)
+            return (rotated * scale).to(x.dtype)
+
+        self.compare_with_cpu(fn, x, scale, run_eager=False)
+
     def test_stack_after_unaligned_split_cpu(self, x):
         """``torch.stack`` of per-chunk sums after an unaligned split (#3916).
 
@@ -15290,7 +15580,7 @@ class TestOps(unittest.TestCase, metaclass=ParameterizedTestMeta):
         elif beta * x.max() <= -2.0:
             # Every output here is below 0.13, under the default atol of 0.1, so an
             # all-zero result would pass. Bound the error relative to the value
-            # instead: 2% covers fp16 rounding of e^x and the series.
+            # instead: 2% covers fp16 rounding of e^x and of log1p.
             self.compare_with_cpu(fn, x, atol=1e-7, rtol=2e-2)
         else:
             self.compare_with_cpu(fn, x)
