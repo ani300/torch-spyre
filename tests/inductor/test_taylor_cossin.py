@@ -498,9 +498,10 @@ def test_integral_promotes_on_device(op_name, dtype, cast_offloads):
       is the plain one: ``DtypeOpTable`` carries no int8 -> fp32 entry at all, so
       the cast has nowhere to go but CPU.  The promoted polynomial still runs on
       device and the result matches aten.
-    * bool -> fp32 runs on device (``dl16tofp32``) and does not offload, but its
-      float32 result is staggered with a single partial stick, which D2H rejects
-      as requiring whole stick pairs.
+    * bool -> fp32 runs on device (``dl16tofp32``) and does not offload. Its
+      float32 result is staggered, and its 17-element stick dim fits one fp32
+      stick, so the stick pair is completed by padding and the result reads back
+      like the others.
 
     The split is visible in ``output_code.py`` under ``TORCH_COMPILE_DEBUG=1``,
     and it is the *only* difference between these dtypes: the FX graph is
