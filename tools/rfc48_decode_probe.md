@@ -95,12 +95,18 @@ T512/E128/K8: it packs the list and consumes it in one looped gather,
 without scan/count operations or FFNs. This does not validate complete
 nested prefill, which still reports a device compute fault on this stack.
 
-## December 10 refreshed lower-stack build
+## December 13 compiler and lower-stack refresh
+
+The integration branches include upstream main `79fc9daac` and the current
+open heads of #6872, #6875, #7024, #6830, #6848, and #6793. This refresh
+updates #6848 to `4597f1111` and adds the updated, non-draft #6793 at
+`4caad9ef4`. The final versions of #6627 and #6687 are now supplied by main.
+The local virtual leading-gap FP32-pair host-copy handling is retained.
 
 The refreshed `sentient/` Flex exposes
-`createStream(RuntimeStreamPriority, bool)`. The integration branches now
-call that API directly; the temporary legacy-signature wrapper is removed.
-The native extension was rebuilt with collective support enabled:
+`createStream(RuntimeStreamPriority, bool)`. Both stream creation sites
+call that API directly. The native extension was rebuilt with collective
+support enabled:
 
 ```bash
 USE_SPYRE_CCL=1 python setup.py build_ext --inplace --force
@@ -108,12 +114,17 @@ USE_SPYRE_CCL=1 python setup.py build_ext --inplace --force
 
 Flex, libaiupti, and spyre-comms resolve under `sentient/`; the compiler is
 `sentient/deeptools/bin/dbo-opt`. Senlib remains under `/opt/ibm/spyre/senlib`.
-The CCL constructor is present, but multi-card execution was not tested.
+The CCL constructor is present; multi-card execution remains unvalidated.
 
 On this rebuild, 28 stream, copy, padded-input-clone, and changing-count
-checks pass with five passing subtests. A17b remains exact at 8192 tokens.
+checks pass with five passing subtests. A17b is exact at 8192 tokens.
 HF batch-8 decode passes at E=128, K=8, H=M=64, with maximum absolute error
 `1.706e-5`. Full HF 512-token prefill still reports `ComputeHardwareError`
-`0x9b01`. The refreshed lower stack does not clear that composition fault.
-These small-FFN checks do not establish Gemma model-dimension decode or
-performance.
+`0x9b01`. These small-FFN checks do not establish Gemma model-dimension
+decode or performance.
+
+The dynamic BERT MLM-head case from #6848's failing CI suite passes with
+the integrated clone-membership fix. Its stale expected-failure marker
+is removed on the experiment. The refresh report and per-case logs are
+under `analysis/moe-rfc48-branch-refresh-20261213-202248/` in the shared
+workspace; they also record the staggered selection test results.
