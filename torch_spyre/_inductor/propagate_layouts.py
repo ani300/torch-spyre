@@ -800,15 +800,27 @@ def _typecast_layouts(
     out_coords = host_coordinates(output, output_dep, None)
 
     sources = [stl]
-    # ReStickifyOpHBM supports only fp16 in the STANDARD arrangement, so the output
-    # of a conversion from fp16 cannot be restickified. Add candidates from the
-    # input's alternate layouts, so the optimizer restickifies the input just
-    # before the conversion instead. Not for a relocated input: the input edge is
-    # restickified to the relocation (compute_restickify_needed), so an output
-    # derived from any other stick dim could not be fed.
+    # A restickify is planned only from a STANDARD arrangement
+    # (compute_restickify_needed), and the output of a conversion between fp16
+    # and fp32 is staggered (DL16_TO_FP32 up, FP32_TO_DL16 down), so it cannot be
+    # restickified. Add candidates from the input's alternate layouts, so the
+    # optimizer restickifies the input just before the conversion instead. Not
+    # for a relocated input: the input edge is restickified to the relocation
+    # (compute_restickify_needed), so an output derived from any other stick dim
+    # could not be fed.
+    # An fp32 input gets these candidates only for a conversion down to a 16-bit
+    # type, the one whose staggered output a following op (topk) must shuffle
+    # (#5856). A bool stored in the fp32 format is not such an input.
     if (
         relocated is None
-        and stl.device_dtype == DataFormats.SEN169_FP16
+        and (
+            stl.device_dtype == DataFormats.SEN169_FP16
+            or (
+                stl.device_dtype == DataFormats.IEEE_FP32
+                and in_layout.dtype == torch.float32
+                and output.dtype in DtypeOpTable.fp16_types()
+            )
+        )
         and input_ea == ElementArrangement.STANDARD
     ):
         in_coords = host_coordinates(in_layout, dep, None)
@@ -3435,16 +3447,31 @@ def _fresh_allocation_layout(
     staggered_eas = source_eas & STAGGERED_EAS
     if not staggered_eas:
         return stl
-    if len(source_eas) > 1:
-        # TODO: support mixed arrangements; needs an arrangement-converting
-        # copy.
+    other_eas = source_eas - STAGGERED_EAS - {ElementArrangement.STANDARD}
+    if len(staggered_eas) > 1 or other_eas:
+        # Only one staggered arrangement mixed with STANDARD is handled below.
         raise Unsupported(
             f"writers of {name} store mixed element arrangements "
             f"{sorted(ea.name for ea in source_eas)}"
         )
+    generic_stl = stl
+    if ElementArrangement.STANDARD in source_eas:
+        # One allocation cannot be tagged with an arrangement only some writers
+        # store, so it stays STANDARD; the staggered source is shuffled to
+        # STANDARD before the write.
+        logger.info("%s stays STANDARD (writers mix staggered and STANDARD)", name)
+        return generic_stl
     stl = stl.with_element_arrangement(next(iter(staggered_eas)))
     for writer in writers:
-        _check_whole_stagger_units(writer, op.get_layout(), stl)
+        try:
+            _check_whole_stagger_units(writer, op.get_layout(), stl)
+        except Unsupported:
+            # A write that splits a stagger unit (such as the -inf back-pad of
+            # spyre_topk) cannot keep the staggered arrangement, so the
+            # allocation stays STANDARD instead; the staggered source is then
+            # shuffled to STANDARD before the write.
+            logger.info("%s stays STANDARD (a writer splits a stagger unit)", name)
+            return generic_stl
     return stl
 
 
