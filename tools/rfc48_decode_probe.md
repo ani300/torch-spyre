@@ -128,3 +128,24 @@ the integrated clone-membership fix. Its stale expected-failure marker
 is removed on the experiment. The refresh report and per-case logs are
 under `analysis/moe-rfc48-branch-refresh-20261213-202248/` in the shared
 workspace; they also record the staggered selection test results.
+
+## December 14 removal of PR #6872
+
+The compiler experiment reverses #6872's coordinate-based page-size lookup
+and added scatter page-splitting rule while retaining the other integrated
+fixes. The RFC `index_put` packing step now uses 32 cores instead of eight.
+Isolated T8192/E128/K8/G512 packing produces bit-exact token lists and counts
+without either PR contribution.
+
+Complete TP1 Gemma 4 26B-A4B layer-0 checks with the existing `sentient/`
+build pass at HF T8192 prefill and decode batches 1 and 8, using fresh
+compiler caches. The balanced-routing HF T512 control also passes. Real-router
+HF and SI T512 retain the shared independent-reference discrepancy while
+producing outputs bit-exact to the stack containing #6872. The T8192 HF
+output is also bit-exact. These routed-layer checks use real FP16 weights
+and synthetic normalized inputs; they do not validate end-to-end generation
+or multi-card execution. No new compiler or hardware error appears.
+
+The indirect-access internal unit suite passes all 82 tests. Compiler
+all-file pre-commit passes. The removal and its full-path results are recorded
+under `analysis/moe-rfc48-without-pr6872-20261214/` in the shared workspace.
