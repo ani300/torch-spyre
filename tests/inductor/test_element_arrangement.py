@@ -31,9 +31,8 @@ from unittest import mock
 import pytest
 import sympy
 import torch
-from torch._dynamo.exc import BackendCompilerFailed
-from torch._inductor.exc import InductorError
 from torch._inductor.dependencies import MemoryDep
+from torch._inductor.exc import InductorError
 from torch._inductor.ir import ComputedBuffer, Pointwise
 from torch._inductor.virtualized import V
 from torch_spyre._C import (
@@ -2099,31 +2098,22 @@ class TestEAShuffle:
 
         self._check(fn, shape, fp16, ea=EA.FP32_TO_DL16, reset_dynamo=True)
 
-    # The two do not overlap: @expects_raise only tags the test so the
-    # LX-planning suite does not copy it (the rejection fires before the second
-    # op that suite appends); the pytest.raises below is what asserts the
-    # rejection. Generated tests get both from the ``expect_raise`` PARAMS key
-    # (test_inductor_ops.py); a hand-written test must say them separately.
-    @expects_raise
     @_FP16
     def test_ea_shuffle_of_sliced_operand_one_row(self, fp16):
-        """One row leaves no dim to move the fp32 stick onto, so it is rejected.
+        """One row of a sliced staggered operand matches the CPU.
 
-        TODO(#5556): restickify the staggered tensor itself, so a slice of it
-        can be read back; until then this fails at compile time, not with wrong
-        values.
+        With one row there is no other dim to move the fp32 stick onto, so it
+        used to be rejected ("no mechanism to resolve stick incompatibility",
+        TODO(#5556)). A staggered operand is now shuffled back to STANDARD before
+        a restickify reads it, so the slice compiles and is read back correctly.
         """
-        with pytest.raises(
-            (InductorError, BackendCompilerFailed),
-            match="no mechanism to resolve stick incompatibility",
-        ):
-            self._check(
-                lambda x, y: x.to(y.dtype)[:, 32:96] + y[:, 32:96],
-                (1, 128),
-                fp16,
-                ea=EA.FP32_TO_DL16,
-                reset_dynamo=True,
-            )
+        self._check(
+            lambda x, y: x.to(y.dtype)[:, 32:96] + y[:, 32:96],
+            (1, 128),
+            fp16,
+            ea=EA.FP32_TO_DL16,
+            reset_dynamo=True,
+        )
 
     @expects_raise
     @_FP16
