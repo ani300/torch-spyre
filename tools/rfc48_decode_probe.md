@@ -60,11 +60,12 @@ Before the fix it fails with `counted loop ... holds kernel ops that are not all
 members of it`. The padding pass inserts an identity copy of a graph input
 inside the consumer loop but does not register the copy with that loop.
 
-The fix calls `join_consumer_loops(clone_buf, op, tiled=False)` in
-`padding._clone_input_for_padding`: the copy is a member that moves the whole
-input, with no per-trip tiled axes. The numerical probe passes with the fix.
-Regression coverage checks batches 1/8/32 and dynamic counts 3/1/4. The fix
-applies independently to main, without any unmerged MoE PRs.
+Merged torch-spyre #7202 supersedes #7024. In
+`padding._clone_input_for_padding`, an invariant input copy runs once before
+the outermost consumer loop. If that loop writes the input, the copy stays
+beside the consumer and uses `join_consumer_loops(clone_buf, op, tiled=False)`.
+The physical-coordinate validation from #7024 is retained. Regression coverage
+checks batches 1/8/32 and dynamic counts 3/1/4.
 
 Before torch-spyre #7058, application decode cleared the membership rejection
 and reached a separate active-count layout guard: `active_count buffer buf19 is
@@ -149,3 +150,19 @@ or multi-card execution. No new compiler or hardware error appears.
 The indirect-access internal unit suite passes all 82 tests. Compiler
 all-file pre-commit passes. The removal and its full-path results are recorded
 under `analysis/moe-rfc48-without-pr6872-20261214/` in the shared workspace.
+
+## December 15 replacement of PR #7024 with merged PR #7202
+
+The compiler experiment applies upstream commit `3d91caf90` over its existing
+validated stack. `_clone_input_for_padding` matches the merged upstream function
+exactly. Invariant graph-input clones now run before all enclosing loops;
+inputs written by a loop retain a registered copy on each iteration. The
+existing physical-coordinate rejection remains in place, and the upstream
+transposed-tile matmul regression is included. PR #6872 remains removed.
+
+The padding test configuration check finds no missing tests, duplicates,
+unlabeled cases, or dead patterns. Hardware revalidation could not start because
+`sentient/runtime/lib/libflex.so` was absent while the lower stack was being
+rebuilt. Earlier numerical and timing results above predate this replacement.
+The replacement report is under
+`analysis/moe-rfc48-replace-7024-with-7202-20261215/` in the shared workspace.

@@ -94,7 +94,7 @@ from .errors import Unsupported
 from .ir import FixedTiledLayout
 from .logging_utils import get_inductor_logger
 from .loop_facts import enclosing_loops, is_looped, read_advances_anywhere
-from .loop_node import move_before, record_member
+from .loop_node import LoopNode, move_before, record_member, top_level_entry
 from .op_spec import IndirectAccess
 from .pass_utils import (
     concretize_expr,
@@ -1404,9 +1404,24 @@ def _clone_input_for_padding(
         orig_stl=in_layout.device_layout,
         insert_before=next(iter(op.origins)),
     )
-    _move_ops_before(graph.operations, new_ops, op)
-    # This copy reads the whole input, so it has no per-trip tiled axes.
-    join_consumer_loops(clone_buf, op, tiled=False)
+    # The clone's value is loop-invariant, so run it once before op's loop
+    # instead of letting it become an unmembered body op (#6484).
+    anchor = top_level_entry(graph.operations, op)
+    hoisting = isinstance(anchor, LoopNode)
+    if hoisting:
+        # Unsound if the loop writes in_buf in place (e.g. a carry update):
+        # fall back to a per-trip copy beside op, registered with it.
+        loop_rw = anchor.get_read_writes()
+        loop_writes = {d.name for d in loop_rw.writes} | {
+            buf.get_name() for buf in anchor.get_outputs()
+        }
+        if in_dep.name in loop_writes:
+            anchor = op
+            hoisting = False
+    _move_ops_before(graph.operations, new_ops, anchor)
+    if not hoisting:
+        # No-op if op is in no loop; else registers the fallback above.
+        join_consumer_loops(clone_buf, op, tiled=False)
     # The clone of a sliced input starts at 0, not at the offset: shift op's reads.
     clone_read = next(
         r for r in op_read_writes(clone_buf).reads if getattr(r, "name", None)
@@ -1485,9 +1500,8 @@ def _pad_restickify_input(op: Operation, graph: GraphLowering) -> None:
         padded_dim_size = _restickify_input_required_extent(
             coord, in_dep.ranges, out_stick_sym, dtype
         )
-        # A device axis may flatten several host dimensions even when each host
-        # coordinate has one symbol. Validate that physical read too: padding a
-        # tail after all batches does not create a stick window for each batch.
+        # Also validate the physical (device) coordinate: a flattened device
+        # axis can need its own re-base copy even when the host one doesn't.
         device_coord = device_coordinates(in_layout.device_layout, in_dep, op=op)[
             device_dim
         ]
