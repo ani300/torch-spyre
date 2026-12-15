@@ -1,6 +1,6 @@
 # RFC 48 packing and decode probes
 
-The compiler experiment is based on upstream main `9fe976e2a`. Its only
+The compiler experiment is based on upstream main `f9cd6d565`. Its only
 unmerged PR dependencies are:
 
 | PR | Head | Purpose |
