@@ -66,6 +66,7 @@ from .ir import (
     AllReduceKernel,
     AllToAllKernel,
     BroadcastKernel,
+    FixedTiledLayout,
     SpyreConstantFallback,
     SpyreEmptyFallback,
     ReduceScatterKernel,
@@ -2531,6 +2532,33 @@ def lower_arange(length, dtype, device, column=False, owned=False):
     # copy (``clone``, ``+ 0``) is removed by Inductor's no-op passes, which
     # would hand the caller the shared cached buffer.
     return clone(coord) if owned else coord
+
+
+@register_spyre_lowering(
+    torch.ops.spyre.full_with_layout.default, type_promotion_kind=None
+)
+def lower_full_with_layout(size, fill_value, device, dtype, layout):
+    if dtype not in (torch.float16, torch.float32):
+        raise Unsupported(
+            f"spyre::full_with_layout: unsupported dtype {dtype}; "
+            "device_layout= requires float16 or float32"
+        )
+    result = lower_full(size, fill_value, dtype=dtype, device=device)
+    # lower_full returns an unrealized Pointwise; realize it so there is a
+    # ComputedBuffer to stamp.
+    result.realize()
+    # Unwrap to the ComputedBuffer and stamp the FixedTiledLayout so
+    # propagate_layouts can read it via get_layout() in the is_constant_fill branch.
+    buf = result.data.data
+    assert isinstance(buf, ir.ComputedBuffer), (
+        f"lower_full returned unexpected IR structure: {type(buf)}; "
+        "expected TensorBox(StorageBox(ComputedBuffer))"
+    )
+    # Host strides are placeholders — finalize_layouts overwrites them later;
+    # only device_layout matters here.
+    contiguous_strides = ir.FlexibleLayout.contiguous_strides(list(size))
+    buf.layout = FixedTiledLayout(device, dtype, list(size), contiguous_strides, layout)
+    return result
 
 
 @register_spyre_lowering(torch.ops.spyre.constant.default, type_promotion_kind=None)
