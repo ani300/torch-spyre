@@ -33,7 +33,6 @@ import sympy
 import torch
 from torch._dynamo.exc import BackendCompilerFailed
 from torch._inductor.dependencies import MemoryDep
-from torch._inductor.exc import InductorError
 from torch._inductor.ir import ComputedBuffer, Pointwise
 from torch._inductor.virtualized import V
 from torch_spyre._C import (
@@ -985,42 +984,58 @@ def test_staggered_write_with_orderless_reads(program):
     assert torch.equal(restored.cpu(), round_trip(a, b, idx))
 
 
-@expects_raise
-def test_pad_of_staggered_with_odd_fp32_sticks_raises():
-    """A DL16_TO_FP32 stick dim of 3 fp32 sticks has no room for its last pair."""
+def test_pad_of_staggered_with_odd_fp32_sticks():
+    """A DL16_TO_FP32 stick dim of 3 fp32 sticks has no room for its last pair.
+
+    The pad's writes cannot keep the stagger, so its output stays STANDARD and the
+    staggered source is shuffled back first.
+    """
     a = _small_int_fp16((4, 96), 7)
 
     def fn(a):
         return torch.nn.functional.pad(a.float(), (0, 0, 0, 4))
 
-    with pytest.raises(InductorError, match="not whole units"):
-        torch.compile(fn)(a.to(DEVICE_NAME))
+    torch._dynamo.reset()
+    result = torch.compile(fn)(a.to(DEVICE_NAME))
+    assert_ea(result, ElementArrangement.STANDARD)
+    assert torch.equal(result.cpu(), fn(a))
 
 
-@expects_raise
-def test_cat_of_staggered_and_standard_raises():
-    """One allocation cannot hold a staggered and a STANDARD writer."""
+@pytest.mark.parametrize("staggered_first", [True, False])
+def test_cat_of_staggered_and_standard(staggered_first):
+    """A staggered and a STANDARD writer leave the allocation STANDARD.
+
+    One allocation cannot be tagged with an arrangement only some writers store,
+    so the staggered source is shuffled to STANDARD before the write.
+    """
     a = _small_int_fp16((4, 64), 7)
-    c = torch.ones(4, 64, dtype=torch.float32)
+    c = _small_int_fp16((4, 64), 5, base=10).float()
 
     def fn(a, c):
-        return torch.cat([a.float(), c])
+        parts = [a.float(), c] if staggered_first else [c, a.float()]
+        return torch.cat(parts)
 
-    with pytest.raises(InductorError, match="mixed element arrangements"):
-        torch.compile(fn)(a.to(DEVICE_NAME), c.to(DEVICE_NAME))
+    torch._dynamo.reset()
+    result = torch.compile(fn)(a.to(DEVICE_NAME), c.to(DEVICE_NAME))
+    assert_ea(result, ElementArrangement.STANDARD)
+    assert torch.equal(result.cpu(), fn(a, c))
 
 
-@expects_raise
-def test_pad_of_staggered_inside_stick_pair_raises():
-    """A pad that splits DL16_TO_FP32 stick pairs cannot keep the stagger."""
+def test_pad_of_staggered_inside_stick_pair():
+    """A pad that splits DL16_TO_FP32 stick pairs cannot keep the stagger.
+
+    The output stays STANDARD and the staggered source is shuffled back first.
+    """
     a = _small_int_fp16((4, 64), 7)
 
     def fn(a):
         # Width 128 leaves room for whole pairs; both fills and the copy split one.
         return torch.nn.functional.pad(a.float(), (32, 32))
 
-    with pytest.raises(InductorError, match="not whole units"):
-        torch.compile(fn)(a.to(DEVICE_NAME))
+    torch._dynamo.reset()
+    result = torch.compile(fn)(a.to(DEVICE_NAME))
+    assert_ea(result, ElementArrangement.STANDARD)
+    assert torch.equal(result.cpu(), fn(a))
 
 
 @pytest.mark.parametrize("tokens", [1, 64])
@@ -1984,10 +1999,9 @@ class TestEAShuffle:
         "scan": lambda x, y: torch.ops.spyre.non_zero_pos_to_idx(
             x.to(y.dtype), 0, -1.0
         ),
-        "scan_fused": lambda x, y: torch.ops.spyre.non_zero_pos_to_idx(
-            x.to(y.dtype) * 2, 0, -1.0
-        )
-        + 1,
+        "scan_fused": lambda x, y: (
+            torch.ops.spyre.non_zero_pos_to_idx(x.to(y.dtype) * 2, 0, -1.0) + 1
+        ),
     }
 
     @_FP16
