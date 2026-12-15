@@ -32,6 +32,7 @@ import pytest
 import sympy
 import torch
 from torch._dynamo.exc import BackendCompilerFailed
+from torch._inductor.exc import InductorError
 from torch._inductor.dependencies import MemoryDep
 from torch._inductor.ir import ComputedBuffer, Pointwise
 from torch._inductor.virtualized import V
