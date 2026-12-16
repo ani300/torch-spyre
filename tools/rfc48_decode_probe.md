@@ -1,6 +1,6 @@
 # RFC 48 packing and decode probes
 
-The compiler experiment is based on upstream main `4c374411bf`. Its only
+The compiler experiment is based on upstream main `74090ef0a9`. Its only
 unmerged PR dependencies are:
 
 | PR | Head | Purpose |
@@ -11,7 +11,11 @@ unmerged PR dependencies are:
 
 PR #6793 merged on December 16, 2026; its staggered top-k, sort, argmax and
 argmin support now comes from main. The remaining PR heads above were rechecked
-on December 16 and already matched the integrated commits.
+on December 16 and already matched the integrated commits. The final refresh
+also includes merged #6873 (fresh-allocation arrangement) and #5773
+(allocation-map tooling), which landed while the runtime checks were running.
+Merged #7182 adds D2H box-view copies; the native extension is rebuilt against
+the existing sentient stack for this final main update.
 
 Merged scan/count, loop, host-copy, active-count, padded-input clone and FP32
 restickify fixes come from main. In particular, #7202 supersedes #7024 and
