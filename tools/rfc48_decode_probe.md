@@ -1,14 +1,17 @@
 # RFC 48 packing and decode probes
 
-The compiler experiment is based on upstream main `2b604fbe14`. Its only
+The compiler experiment is based on upstream main `4c374411bf`. Its only
 unmerged PR dependencies are:
 
 | PR | Head | Purpose |
 | --- | --- | --- |
-| #6793 | `50efff1c00` | Staggered top-k, sort, argmax and argmin |
 | #6830 | `a47a5000d6` | RFC A17b broadcast `index_put` |
 | #3873 | `bd0e814304` | Pin the accumulator using `torch.full(device_layout=...)` |
 | #7228 | `cf6ae58565` | Remove bound carry identity self-copies |
+
+PR #6793 merged on December 16, 2026; its staggered top-k, sort, argmax and
+argmin support now comes from main. The remaining PR heads above were rechecked
+on December 16 and already matched the integrated commits.
 
 Merged scan/count, loop, host-copy, active-count, padded-input clone and FP32
 restickify fixes come from main. In particular, #7202 supersedes #7024 and
