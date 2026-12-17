@@ -204,6 +204,33 @@ def _copy_readers(operations: list[Operation], copy_name: str) -> list[Operation
     return readers
 
 
+def _direct_read_replication(
+    dep: MemoryDep,
+    splits: dict[sympy.Symbol, int],
+    loop_vars: frozenset[sympy.Symbol],
+) -> int:
+    """How many cores read each slice of ``dep``: its consumer's splits on
+    the iteration dimensions the access does not depend on."""
+    used = sympy.expand(dep.index).free_symbols
+    replication = 1
+    for var, split in splits.items():
+        if var not in used and var not in loop_vars:
+            replication *= max(int(split), 1)
+    return replication
+
+
+def _dim_order(
+    coords: list[sympy.Expr], loop_vars: frozenset[sympy.Symbol]
+) -> list[sympy.Symbol]:
+    """The iteration variables a device access walks, outermost first."""
+    order: list[sympy.Symbol] = []
+    for coord in coords:
+        for var in sorted(sympy.expand(coord).free_symbols - loop_vars, key=str):
+            if var not in order:
+                order.append(var)
+    return order
+
+
 def _same_storage_encoding(
     source_layout: FixedTiledLayout, copy_layout: FixedTiledLayout
 ) -> bool:
@@ -428,6 +455,37 @@ def _prove_matmul_direct_read(
             f"direct-source per-core span {span} bytes exceeds the "
             f"{MAX_SPAN_BYTES}-byte limit the staged copy respected"
         )
+    # A staged copy can be a relayout as well as a copy: it writes the tile in
+    # the order the consumer wants, once, split over every core. When the
+    # consumer's work division then hands the same source slice to several
+    # cores (a split on a dimension the source does not index -- the token rows
+    # of a matmul, say), each of them reads it. From the staged copy that is a
+    # read in the consumer's order; from a source laid out in another order it
+    # is a strided gather, repeated once per core that shares the slice. That
+    # costs more than the copy saved, so keep the copy then.
+    replication = _direct_read_replication(source_dep, splits, loop_vars)
+    if replication > 1:
+        try:
+            source_order = _dim_order(
+                device_coordinates(source_layout.device_layout, source_dep, None),
+                loop_vars,
+            )
+            copy_order = _dim_order(
+                device_coordinates(copy_layout.device_layout, copy_dep, None),
+                loop_vars,
+            )
+        except Exception as exc:
+            return None, f"direct-source dimension order is not computable: {exc}"
+        shared = set(source_order) & set(copy_order)
+        if [v for v in source_order if v in shared] != [
+            v for v in copy_order if v in shared
+        ]:
+            return None, (
+                f"{replication} cores share each direct-source slice, and the "
+                f"source orders its dimensions {source_order} where the staged "
+                f"copy orders them {copy_order}"
+            )
+
     local_bounds = _affine_bounds(source_dep, loop_vars)
     advance_bounds = _loop_advance_bound(direct_op, source_dep)
     # A non-contiguous graph-input view can address a larger backing span than

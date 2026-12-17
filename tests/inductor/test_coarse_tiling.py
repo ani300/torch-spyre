@@ -5028,6 +5028,43 @@ class TestReadCopyElisionProof(unittest.TestCase):
 
         self.assertEqual(_loop_advance_bound(op, dep), (0, 8192))
 
+    def test_direct_read_replication_counts_splits_the_source_does_not_index(self):
+        # A matmul weight is indexed by (out, in) only; the token-row split is
+        # the number of cores that each read the same weight slice. The loop
+        # variable is the tile advance, not a split.
+        from torch._inductor.dependencies import MemoryDep
+        from torch_spyre._inductor.read_copy_elision import _direct_read_replication
+
+        mb, out, k = sympy.symbols("mb out k", integer=True)
+        u0 = sympy.Symbol("u0", integer=True, nonnegative=True)
+        dep = MemoryDep(
+            name="weight",
+            index=2816 * 704 * u0 + 2816 * out + k,
+            var_names=(mb, out, k),
+            size=(Integer(512), Integer(704), Integer(2816)),
+        )
+
+        self.assertEqual(
+            _direct_read_replication(dep, {mb: 16, k: 2}, frozenset({u0})), 16
+        )
+        self.assertEqual(_direct_read_replication(dep, {out: 11}, frozenset({u0})), 1)
+        self.assertEqual(
+            _direct_read_replication(dep, {u0: 4, out: 2}, frozenset({u0})), 1
+        )
+
+    def test_dim_order_walks_device_coordinates_outermost_first(self):
+        # [out // 64, in, out % 64] walks out before in; [in, out // 64, out % 64]
+        # walks in first. The loop variable is left out of both.
+        from torch_spyre._inductor.read_copy_elision import _dim_order
+
+        out, k = sympy.symbols("out k", integer=True)
+        u0 = sympy.Symbol("u0", integer=True, nonnegative=True)
+        source = [u0, sympy.floor(out / 64), k, sympy.Mod(out, 64)]
+        staged = [k, sympy.floor(out / 64), sympy.Mod(out, 64)]
+
+        self.assertEqual(_dim_order(source, frozenset({u0})), [out, k])
+        self.assertEqual(_dim_order(staged, frozenset({u0})), [k, out])
+
     @staticmethod
     def _looped_read(index, trips, *, var_names=(), size=()):
         """A stub op in a one-level loop (variable ``u0``) and its read of ``weight``
