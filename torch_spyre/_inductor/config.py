@@ -357,6 +357,17 @@ read_copy_elision: bool = os.getenv("SPYRE_READ_COPY_ELISION", "1").lower() in (
     "yes",
 )
 
+# Let an enclosing for_each_tile level's per-trip tile copy of a graph input
+# (kept because the inner WhileLoop consumed the tile as an operand) take the
+# same deferred direct-read proposal as a loop-external copy. The post-layout
+# proof in read_copy_elision still decides; a failed proof keeps the copy.
+# Off by default: the proof runs after work division, which was planned against
+# the copy, so the inner matmuls then read the stored weight layout with a split
+# chosen for the copy (RFC48 T8192 prefill: copies gone, kernel 204 -> 500 ms).
+nested_tile_read_elision: bool = os.getenv(
+    "SPYRE_NESTED_TILE_READ_ELISION", "0"
+).lower() in ("1", "true", "yes")
+
 # Per-pass operation logging for CustomPreSchedulingPasses.
 # Set to "all" or "1" to log after every pass, or a comma-separated list of
 # pass function names (e.g., "split_multi_ops,insert_restickify") to log only

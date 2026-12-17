@@ -2812,6 +2812,22 @@ def _identity_chain_has_valid_loop_advances(
         *(graph.try_get_buffer(name) for name in chain_names[1:]),
         final_consumer,
     ]
+    root = graph.try_get_buffer(chain_names[0])
+    root_info = getattr(root, "loop_member", None)
+    if isinstance(root_info, LoopMember):
+        # An enclosing level's materialized tile (a nested for_each_tile keeps
+        # the outer marker as a buffer, since the inner WhileLoop consumed it
+        # as an operand). Its own read of the graph input carries the outer
+        # advance; prove that part of the edge like any other, from the input.
+        source_reads = [
+            dep
+            for dep in memory_reads(root)
+            if dep.name != chain_names[0] and graph.try_get_buffer(dep.name) is not None
+        ]
+        if len(source_reads) != 1:
+            return False
+        readers = [root, *readers]
+        previous_name = source_reads[0].name
     for reader in readers:
         reader_info = getattr(reader, "loop_member", None)
         # for_each_tile ops only: splice_while_loops runs before the loop-tiling
@@ -2936,6 +2952,7 @@ def _contract_cross_scope_input_materializations(
     from torch._inductor.dependencies import MemoryDep
     from torch._inductor.ir import FixedLayout
 
+    from torch_spyre._inductor import config
     from torch_spyre._inductor.constants import MATMUL_REDUCTION_OPS
     from torch_spyre._inductor.loop_node import LoopMember
     from torch_spyre._inductor.read_copy_elision import ReadCopyElisionRecord
@@ -3002,6 +3019,35 @@ def _contract_cross_scope_input_materializations(
             return None
         return steps
 
+    def nested_tile_root(name):
+        """An enclosing level's per-trip tile copy of a graph input.
+
+        A nested for_each_tile hands each outer tile to the inner WhileLoop as
+        an operand, so the outer marker stays a materialized copy (see
+        _consume_tile_dim_markers). Once the inner level is spliced, the copy's
+        readers are ordinary ComputedBuffers one level deeper; the copy is then
+        a candidate exactly like a loop-external one, and the post-layout proof
+        decides whether the reader may address the input directly.
+        """
+        if not config.nested_tile_read_elision:
+            return False
+        info = getattr(graph.try_get_buffer(name), "loop_member", None)
+        if not isinstance(info, LoopMember):
+            return False
+        readers = [
+            op
+            for op in flat_view(graph.operations)
+            if any(
+                getattr(dep, "name", None) == name for dep in op.get_read_writes().reads
+            )
+        ]
+        return bool(readers) and all(
+            isinstance(r_info := getattr(r, "loop_member", None), LoopMember)
+            and len(r_info.loop_group_id) > len(info.loop_group_id)
+            and r_info.loop_group_id[: len(info.loop_group_id)] == info.loop_group_id
+            for r in readers
+        )
+
     while True:
         operations = flat_view(graph.operations)
         identities = {
@@ -3013,7 +3059,10 @@ def _contract_cross_scope_input_materializations(
             name
             for name, (source_name, _index, _indices) in identities.items()
             if source_name in graph.graph_input_names
-            and getattr(graph.try_get_buffer(name), "loop_member", None) is None
+            and (
+                getattr(graph.try_get_buffer(name), "loop_member", None) is None
+                or nested_tile_root(name)
+            )
         ]
         transformed = False
 

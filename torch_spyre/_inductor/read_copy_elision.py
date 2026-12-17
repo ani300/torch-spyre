@@ -125,9 +125,16 @@ def _trip_count_bound(trip_expr) -> int | None:
     return finite_upper_or_none(sympy.sympify(trip_expr))
 
 
-def _affine_bounds(dep: MemoryDep) -> tuple[int, int] | None:
-    """Inclusive min/max source indexes for one invocation, in elements."""
-    expr = sympy.expand(dep.index)
+def _affine_bounds(
+    dep: MemoryDep, loop_vars: frozenset[sympy.Symbol] = frozenset()
+) -> tuple[int, int] | None:
+    """Inclusive min/max source indexes for one invocation, in elements.
+
+    ``loop_vars`` are the enclosing loops' variables: their terms are the read's
+    advance across trips, which :func:`_loop_advance_bound` bounds, so one
+    invocation is measured at trip 0 of every level.
+    """
+    expr = sympy.expand(dep.index).xreplace({v: sympy.Integer(0) for v in loop_vars})
     zero_subs = {var: sympy.Integer(0) for var in dep.var_names}
     constant = sympy.expand(expr.xreplace(zero_subs))
     lo = _static_int(constant)
@@ -170,11 +177,15 @@ def _loop_advance_bound(op: ComputedBuffer, dep: MemoryDep) -> tuple[int, int] |
     lo = 0
     hi = 0
     for level_idx, level in enumerate(enclosing_loops(op)):
-        trip_count = _trip_count_bound(level.trip_count)
-        if trip_count is None or trip_count < 1:
-            return None
         step = _static_int(steps[level_idx]) if level_idx < len(steps) else 0
         if step is None:
+            return None
+        if step == 0:
+            # The read does not move at this level, so its trip count, which may
+            # be read from the device (an active_count inner loop), adds nothing.
+            continue
+        trip_count = _trip_count_bound(level.trip_count)
+        if trip_count is None or trip_count < 1:
             return None
         delta = step * (trip_count - 1)
         lo += min(0, delta)
@@ -381,7 +392,12 @@ def _prove_matmul_direct_read(
         if generated_var not in source_stick.free_symbols:
             return None, "source stick dimension is not the matmul output dimension"
 
-    local_bounds = _affine_bounds(source_dep)
+    loop_vars = frozenset(
+        h.loop_var
+        for h in getattr(direct_op, "dim_hints", None) or ()
+        if h.loop_var is not None and h.loop_var_range is not None
+    )
+    local_bounds = _affine_bounds(source_dep, loop_vars)
     advance_bounds = _loop_advance_bound(direct_op, source_dep)
     # A non-contiguous graph-input view can address a larger backing span than
     # its logical numel (for example, an active KV-cache prefix whose head
